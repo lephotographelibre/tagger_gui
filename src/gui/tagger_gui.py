@@ -16,6 +16,7 @@ import sys
 import os
 import re
 import subprocess
+from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QApplication,
@@ -44,6 +45,7 @@ from PyQt6.QtWidgets import (
     QProxyStyle,
     QStyle,
     QMenu,
+    QFrame,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QTimer, QPoint, QRect
 from PyQt6.QtGui import (
@@ -57,6 +59,7 @@ from PyQt6.QtGui import (
 )
 
 from mutagen.easyid3 import EasyID3
+from mutagen.id3 import ID3
 from mutagen.mp3 import MP3
 
 # V2.6.0  Type d'album (variable globale, utilisable par les traitements futurs du GUI).
@@ -429,6 +432,318 @@ class _LogWindow(QDialog):
 
 
 # ---------------------------------------------------------------------------
+# V2.7.0  Détails d'une piste (menu contextuel du tableau « Pistes audio »)
+# ---------------------------------------------------------------------------
+# Libellés des principales trames ID3v2 (les autres gardent leur identifiant).
+_ID3_FRAME_NAMES: dict[str, str] = {
+    "TIT2": "Titre",
+    "TPE1": "Artiste",
+    "TPE2": "Artiste album",
+    "TALB": "Album",
+    "TRCK": "N° de piste",
+    "TPOS": "N° de disque",
+    "TCON": "Genre",
+    "TDRC": "Date / année",
+    "TYER": "Année",
+    "TCOM": "Compositeur",
+    "TPE3": "Chef d'orchestre",
+    "TPUB": "Éditeur / label",
+    "TCMP": "Compilation",
+    "TSRC": "ISRC",
+    "TBPM": "BPM",
+    "TKEY": "Tonalité",
+    "TLAN": "Langue",
+    "TENC": "Encodé par",
+    "TSSE": "Logiciel d'encodage",
+    "TLEN": "Durée (ms)",
+    "COMM": "Commentaire",
+    "USLT": "Paroles",
+    "TXXX": "Tag personnalisé",
+    "WXXX": "URL personnalisée",
+    "WOAR": "URL artiste",
+    "WOAS": "URL source",
+    "POPM": "Popularimètre",
+    "PRIV": "Données privées",
+    "UFID": "Identifiant unique",
+}
+_ID3_FRAME_ORDER = ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TPOS", "TCON", "TDRC", "TYER"]
+_MAX_VALUE_CHARS = 300  # au-delà (paroles…), le tableau tronque ; l'info-bulle garde tout
+
+# Workers d'analyse dont la fenêtre a été fermée avant la fin du calcul : on les
+# garde en vie jusqu'à leur terminaison (détruire un QThread actif fait planter Qt).
+_ORPHAN_WORKERS: set = set()
+
+
+def _frame_text(frame) -> str:
+    """Valeur lisible d'une trame ID3 (texte, URL ou, à défaut, sa description)."""
+    text = getattr(frame, "text", None)
+    if isinstance(text, (list, tuple)):
+        return " / ".join(str(t) for t in text)
+    if text is not None:
+        return str(text)
+    url = getattr(frame, "url", None)
+    if url is not None:
+        return str(url)
+    return str(frame.pprint()).split("=", 1)[-1]
+
+
+def _format_size(n_bytes: int) -> str:
+    if n_bytes >= 1024 * 1024:
+        return f"{n_bytes / (1024 * 1024):.2f} Mo"
+    return f"{n_bytes / 1024:.1f} Ko"
+
+
+def _format_duration(seconds: float) -> str:
+    total = int(round(seconds))
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def _read_track_details(path: str) -> dict:
+    """Lit les tags ID3, les infos techniques et la cover d'un MP3 (rapide).
+
+    Le cutoff n'est PAS calculé ici (analyse spectrale lente) : voir
+    _TrackAnalysisWorker.
+    Retourne {"tags": [(libellé, valeur)], "tech": [(libellé, valeur)],
+              "cover": bytes | None, "cover_info": str, "error": str}.
+    """
+    details: dict = {"tags": [], "tech": [], "cover": None, "cover_info": "", "error": ""}
+
+    try:
+        audio = MP3(path)
+    except Exception as exc:
+        details["error"] = f"Fichier illisible : {exc}"
+        return details
+
+    # ── Informations techniques ───────────────────────────────────────
+    info = audio.info
+    bm = getattr(info, "bitrate_mode", None)
+    bm_name = getattr(bm, "name", "")
+    bitrate = f"{round(info.bitrate / 1000)} kbps"
+    if bm_name and bm_name != "UNKNOWN":
+        bitrate += f" ({bm_name})"
+    mode_map = {0: "Stéréo", 1: "Joint stéréo", 2: "Double mono", 3: "Mono"}
+    tech = [
+        ("Fichier", os.path.basename(path)),
+        ("Dossier", os.path.dirname(path)),
+        ("Taille", _format_size(os.path.getsize(path))),
+        ("Durée", _format_duration(info.length)),
+        ("Bitrate", bitrate),
+        ("Fréquence d'échantillonnage", f"{info.sample_rate} Hz"),
+        ("Canaux", f"{info.channels} – {mode_map.get(int(getattr(info, 'mode', -1)), '?')}"),
+        ("Format", f"MPEG {info.version} Layer {info.layer}"),
+    ]
+    encoder = getattr(info, "encoder_info", "")
+    if encoder:
+        tech.append(("Encodeur", str(encoder)))
+    details["tech"] = tech
+
+    # ── Tags ID3 (toutes les trames sauf les images) ──────────────────
+    tags = audio.tags if isinstance(audio.tags, ID3) else None
+    if tags is None:
+        return details
+
+    rows: list[tuple[str, str]] = []
+    for frame in tags.values():
+        fid = frame.FrameID
+        if fid == "APIC":
+            continue
+        label = _ID3_FRAME_NAMES.get(fid, fid)
+        desc = getattr(frame, "desc", "")
+        if desc and fid in ("TXXX", "WXXX", "COMM", "USLT"):
+            label = f"{label} ({desc})" if fid in ("TXXX", "WXXX") else f"{label} [{desc}]"
+        rows.append((fid, label, _frame_text(frame)))
+    rows.sort(
+        key=lambda r: (
+            _ID3_FRAME_ORDER.index(r[0]) if r[0] in _ID3_FRAME_ORDER else len(_ID3_FRAME_ORDER),
+            r[1].lower(),
+        )
+    )
+    details["tags"] = [(label, value) for _, label, value in rows]
+
+    # ── Cover : image « face avant » (type 3) sinon la première ───────
+    covers = tags.getall("APIC")
+    if covers:
+        front = next((c for c in covers if int(c.type) == 3), covers[0])
+        details["cover"] = bytes(front.data)
+        extra = f" ({len(covers)} images dans le fichier)" if len(covers) > 1 else ""
+        details["cover_info"] = f"{front.mime} – {_format_size(len(front.data))}{extra}"
+    return details
+
+
+class _TrackAnalysisWorker(QThread):
+    """Calcule le cutoff d'un MP3 (analyse_qualite.analyze_one) hors du thread GUI."""
+
+    result = pyqtSignal(dict)
+
+    def __init__(self, path: str):
+        super().__init__()
+        self._path = path
+
+    def run(self):
+        try:
+            # Import ici : si librosa manque, l'erreur s'affiche dans la fenêtre
+            from analyse_qualite import analyze_one
+
+            self.result.emit(analyze_one(Path(self._path)))
+        except Exception as exc:
+            self.result.emit({"spectrum_error": str(exc)})
+
+
+def _make_kv_table(rows: list[tuple[str, str]], headers: tuple[str, str]) -> QTableWidget:
+    """Tableau à deux colonnes (propriété / valeur), en lecture seule."""
+    table = QTableWidget(len(rows), 2)
+    table.setHorizontalHeaderLabels(list(headers))
+    table.verticalHeader().setVisible(False)
+    table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+    table.setAlternatingRowColors(True)
+    table.setWordWrap(True)
+    hdr = table.horizontalHeader()
+    hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+    hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+    for r, (key, value) in enumerate(rows):
+        k_item = QTableWidgetItem(key)
+        k_item.setFont(QFont("Sans", 10, QFont.Weight.Bold))
+        shown = value if len(value) <= _MAX_VALUE_CHARS else value[:_MAX_VALUE_CHARS] + "…"
+        v_item = QTableWidgetItem(shown)
+        v_item.setToolTip(value)
+        table.setItem(r, 0, k_item)
+        table.setItem(r, 1, v_item)
+    table.resizeRowsToContents()
+    return table
+
+
+class _TrackDetailsDialog(QDialog):
+    """Fenêtre non modale : tags MP3, bitrate, cutoff et cover d'une piste."""
+
+    _COVER_SIZE = 320
+
+    def __init__(self, path: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Détails – {os.path.basename(path)}")
+        self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.resize(1000, 640)
+        self._path = path
+        self._worker: _TrackAnalysisWorker | None = None
+
+        details = _read_track_details(path)
+
+        root = QVBoxLayout(self)
+        body = QHBoxLayout()
+        root.addLayout(body, 1)
+
+        # ── Colonne gauche : cover ────────────────────────────────────
+        left = QVBoxLayout()
+        left.addWidget(_make_label("Cover", size=11, bold=True))
+        self.lbl_cover = QLabel()
+        self.lbl_cover.setFixedSize(self._COVER_SIZE, self._COVER_SIZE)
+        self.lbl_cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cover.setFrameShape(QFrame.Shape.Box)
+        pix = QPixmap()
+        if details["cover"] and pix.loadFromData(details["cover"]):
+            self.lbl_cover.setPixmap(
+                pix.scaled(
+                    QSize(self._COVER_SIZE, self._COVER_SIZE),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+            caption = f"{pix.width()} × {pix.height()} px – {details['cover_info']}"
+        else:
+            self.lbl_cover.setText("Aucune cover\nintégrée dans ce fichier")
+            self.lbl_cover.setStyleSheet("color:#999; font-style:italic;")
+            caption = ""
+        left.addWidget(self.lbl_cover)
+        lbl_caption = QLabel(caption)
+        lbl_caption.setWordWrap(True)
+        lbl_caption.setMaximumWidth(self._COVER_SIZE)
+        lbl_caption.setStyleSheet("color:#666;")
+        left.addWidget(lbl_caption)
+        left.addStretch()
+        body.addLayout(left)
+
+        # ── Colonne droite : infos techniques + tags ──────────────────
+        right = QVBoxLayout()
+        body.addLayout(right, 1)
+
+        if details["error"]:
+            err = QLabel(f"❌ {details['error']}")
+            err.setWordWrap(True)
+            right.addWidget(err)
+        else:
+            tech_rows = list(details["tech"])
+            # Le cutoff demande une analyse spectrale : ligne mise à jour plus tard
+            self._cutoff_row = len(tech_rows)
+            tech_rows.append(("Cutoff", "Calcul en cours…"))
+            tech_rows.append(("Qualité estimée", "Calcul en cours…"))
+
+            right.addWidget(_make_label("Informations techniques", size=11, bold=True))
+            self.tbl_tech = _make_kv_table(tech_rows, ("Propriété", "Valeur"))
+            # Hauteur ajustée au contenu (le tableau des tags prend le reste)
+            h = self.tbl_tech.horizontalHeader().height() + 2 * self.tbl_tech.frameWidth()
+            h += sum(self.tbl_tech.rowHeight(r) for r in range(self.tbl_tech.rowCount()))
+            self.tbl_tech.setFixedHeight(h + 4)
+            self.tbl_tech.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            right.addWidget(self.tbl_tech)
+
+            right.addWidget(_make_label("Tags MP3 (ID3)", size=11, bold=True))
+            if details["tags"]:
+                right.addWidget(_make_kv_table(details["tags"], ("Tag", "Valeur")), 1)
+            else:
+                none = QLabel("Aucun tag ID3 dans ce fichier.")
+                none.setStyleSheet("color:#999; font-style:italic;")
+                right.addWidget(none)
+                right.addStretch()
+
+            self._start_analysis()
+
+        # ── Bouton Fermer ─────────────────────────────────────────────
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        btn_close = QPushButton("Fermer")
+        btn_close.setAutoDefault(False)
+        btn_close.clicked.connect(self.close)
+        buttons.addWidget(btn_close)
+        root.addLayout(buttons)
+
+    # ── Cutoff (asynchrone) ───────────────────────────────────────────
+    def _start_analysis(self):
+        self._worker = _TrackAnalysisWorker(self._path)
+        self._worker.result.connect(self._on_analysis)
+        self._worker.start()
+
+    def _set_tech_value(self, row: int, text: str, tooltip: str = ""):
+        item = self.tbl_tech.item(row, 1)
+        item.setText(text)
+        item.setToolTip(tooltip or text)
+
+    def _on_analysis(self, res: dict):
+        cutoff_row, quality_row = self._cutoff_row, self._cutoff_row + 1
+        if res.get("spectrum_error"):
+            self._set_tech_value(cutoff_row, f"Indisponible : {res['spectrum_error']}")
+            self._set_tech_value(quality_row, "–")
+            return
+        cutoff = res.get("cutoff_hz")
+        if cutoff is None:
+            self._set_tech_value(cutoff_row, "Pas de coupure franche détectée")
+        else:
+            self._set_tech_value(cutoff_row, f"≈ {cutoff:,} Hz".replace(",", " "))
+        quality = res.get("estimated_quality") or "–"
+        alert = res.get("alerte") or ""
+        self._set_tech_value(quality_row, f"{quality}  {alert}".strip())
+
+    def closeEvent(self, ev):
+        # Fenêtre fermée pendant le calcul : le thread finit seul en arrière-plan
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.result.disconnect(self._on_analysis)
+            _ORPHAN_WORKERS.add(worker)
+            worker.finished.connect(lambda w=worker: _ORPHAN_WORKERS.discard(w))
+        super().closeEvent(ev)
+
+
+# ---------------------------------------------------------------------------
 # Fenêtre principale
 # ---------------------------------------------------------------------------
 class MainWindow(QMainWindow):
@@ -685,6 +1000,9 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        # V2.7.0  Menu contextuel (clic droit) sur une piste : Affiche détails / Jouer
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_track_context_menu)
         vbox.addWidget(self.table)
 
         # Légende : du pire (rouge) au meilleur (vert)
@@ -971,6 +1289,8 @@ class MainWindow(QMainWindow):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if col == 0:
                     item.setToolTip(track["path"])  # chemin complet en tooltip
+                    # V2.7.0  Chemin conservé pour le menu contextuel
+                    item.setData(Qt.ItemDataRole.UserRole, track["path"])
                 elif col == 4:
                     # V2.5.6  Artiste de l'album : rouge si vide, violet si différent
                     self._mark_albumartist_item(item, val, inconsistent)
@@ -1261,6 +1581,36 @@ class MainWindow(QMainWindow):
         if viewer in self._image_viewers:
             self._image_viewers.remove(viewer)
             viewer.deleteLater()
+
+    # ── Menu contextuel du tableau des pistes (V2.7.0) ────────────────
+    def _show_track_context_menu(self, pos: QPoint):
+        """Clic droit sur une piste : « Affiche détails » et « Jouer » (grisé)."""
+        item = self.table.itemAt(pos)
+        if item is None:
+            return  # clic dans une zone vide du tableau
+        row = item.row()
+        if row not in {i.row() for i in self.table.selectedItems()}:
+            self.table.selectRow(row)  # la ligne cliquée devient la piste sélectionnée
+
+        path = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        menu = QMenu(self.table)
+        act_details = menu.addAction("Affiche détails")
+        act_details.triggered.connect(lambda: self._show_track_details(path))
+
+        # Issue #21 : la lecture sera mise en œuvre plus tard
+        act_play = menu.addAction("▶ Jouer")
+        act_play.setEnabled(False)
+
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def _show_track_details(self, path: str):
+        """Ouvre (non modale) la fenêtre de détails de la piste."""
+        if not path or not os.path.isfile(path):
+            QMessageBox.warning(self, "Piste introuvable", f"Fichier introuvable :\n{path}")
+            return
+        dlg = _TrackDetailsDialog(path, self)
+        dlg.show()
 
     # ── Menu contextuel du Log (V2.6.2) ───────────────────────────────
     def _build_log_menu(self, view: QTextEdit | None = None) -> QMenu:

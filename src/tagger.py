@@ -103,6 +103,7 @@ options:
     V2.6.5  Add /scripts/synchro_git.sh script
     V2.6.6  Fix Issue #9 Cover display changes
     V2.6.7  Fix Issue #14 Missing Genre in LOV
+    V2.6.8  Fix Issue #29 Track selection sub-Menu
 """
 
 import shutil
@@ -143,7 +144,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.6.7"
+VERSION = "V2.6.8"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
