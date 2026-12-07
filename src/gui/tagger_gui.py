@@ -110,7 +110,7 @@ _GENRES: list[str] = [
     "Baroque",
     "Blues",
     "Chanson Française",
-    "Chant Grégoriene",
+    "Chant Grégorien",
     "Classique",
     "Concert",
     "Country",
