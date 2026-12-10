@@ -104,6 +104,7 @@ options:
     V2.6.6  Fix Issue #9 Cover display changes
     V2.6.7  Fix Issue #14 Missing Genre in LOV
     V2.6.8  Fix Issue #29 Track selection sub-Menu
+    V2.6.9  Fix Issue #34 Fix Issue #34Double click Mgmt Show track details 
 """
 
 import shutil
@@ -144,7 +145,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.6.8"
+VERSION = "V2.6.9"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement

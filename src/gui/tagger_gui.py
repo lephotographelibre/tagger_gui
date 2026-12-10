@@ -1003,6 +1003,8 @@ class MainWindow(QMainWindow):
         # V2.7.0  Menu contextuel (clic droit) sur une piste : Affiche détails / Jouer
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_track_context_menu)
+        # Double clic sur une piste : même action que « Affiche détails »
+        self.table.cellDoubleClicked.connect(self._on_track_double_clicked)
         vbox.addWidget(self.table)
 
         # Légende : du pire (rouge) au meilleur (vert)
@@ -1603,6 +1605,11 @@ class MainWindow(QMainWindow):
 
         menu.exec(self.table.viewport().mapToGlobal(pos))
         menu.deleteLater()
+
+    def _on_track_double_clicked(self, row: int, _column: int):
+        """Double clic sur une cellule : ouvre les détails de la piste de la ligne."""
+        path = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        self._show_track_details(path)
 
     def _show_track_details(self, path: str):
         """Ouvre (non modale) la fenêtre de détails de la piste."""
