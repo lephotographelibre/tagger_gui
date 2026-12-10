@@ -827,7 +827,7 @@ class MainWindow(QMainWindow):
         # Barcode
         self.inp_barcode = QLineEdit()
         self.inp_barcode.setPlaceholderText("ex : 081227819781")
-        form.addRow("Barcode * :", self.inp_barcode)
+        form.addRow("Code-Barre * :", self.inp_barcode)
 
         # Dossier audio + bouton Browse
         folder_w = QWidget()
@@ -855,7 +855,7 @@ class MainWindow(QMainWindow):
         folder_h.addWidget(self.inp_folder)
         folder_h.addWidget(btn_browse)
         folder_h.addWidget(self.btn_quality)
-        form.addRow("Dossier audio :", folder_w)
+        form.addRow("Dossier audio * :", folder_w)
 
         # V2.6.1  Type d'album detecte par tagger.py (NORMAL / MULTI / COMPILATION)
         self.lbl_album_type = QLabel("(non détecté)")
@@ -882,24 +882,24 @@ class MainWindow(QMainWindow):
         self.cmb_genre.addItems(_GENRES)
         self.cmb_genre.setCurrentIndex(0)
         self.cmb_genre.lineEdit().setPlaceholderText(
-            "(optionnel – sinon genre Discogs)"
+            "(optionnel – sinon genre DISCOGS)"
         )
         form.addRow("Genre :", self.cmb_genre)
 
         # Release ID
         self.inp_release = QLineEdit()
-        self.inp_release.setPlaceholderText("ex : 30305858 ou [r30305858]")
-        form.addRow("Release ID :", self.inp_release)
+        self.inp_release.setPlaceholderText("(optionnel – ex: 30305858 ou [r30305858])")
+        form.addRow("DISCOGS Release ID :", self.inp_release)
 
         # Interprète
         self.inp_interprete = QLineEdit()
-        self.inp_interprete.setPlaceholderText("(optionnel)")
-        form.addRow("Interprète :", self.inp_interprete)
+        self.inp_interprete.setPlaceholderText("(optionnel – sinon artiste(s) DISCOGS)")
+        form.addRow("Interprète (s) :", self.inp_interprete)
 
         # V2.5.6  Artiste de l'album (optionnel : sinon = interprète / artiste Discogs)
         self.inp_albumartist = QLineEdit()
         self.inp_albumartist.setPlaceholderText(
-            "(optionnel – sinon = interprète / artiste Discogs)"
+            "(optionnel – sinon artiste de l'album DISCOGS)"
         )
         form.addRow("Artiste de l'album :", self.inp_albumartist)
 
@@ -925,7 +925,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self.inp_token.setPlaceholderText("(demandé au lancement si vide)")
-        form.addRow("Discogs Token :", self.inp_token)
+        form.addRow("DISCOGS Token :", self.inp_token)
 
         grp.setLayout(form)
         vbox.addWidget(grp)
@@ -1143,7 +1143,7 @@ class MainWindow(QMainWindow):
         barcode = self.inp_barcode.text().strip()
         if not barcode:
             self._append_log(
-                "<b style='color:red'>Erreur : le barcode est obligatoire.</b>"
+                "<b style='color:red'>Erreur : le code-barre est obligatoire.</b>"
             )
             return None
 
