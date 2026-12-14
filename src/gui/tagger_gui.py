@@ -761,6 +761,8 @@ class MainWindow(QMainWindow):
         self._tagger_album_type: str | None = None
         self._tagger_album_reason: str = ""
         self._tagger_album_dominant: str | None = None  # V2.6.1
+        # Dossier actuellement affiché (détecte le choix d'un nouveau dossier)
+        self._shown_folder: str = ""
 
         # tagger.py est dans src/ ; ce fichier est dans src/gui/
         self._script_path = os.path.normpath(
@@ -772,6 +774,8 @@ class MainWindow(QMainWindow):
         title = "Tagger GUI – Discogs Audio Tagger"
         self.setWindowTitle(f"{title} – tagger {version}" if version else title)
         self._build_ui()
+        # Le dossier par défaut ne compte pas comme un nouveau choix
+        self._shown_folder = self._current_folder_key()
 
     # ------------------------------------------------------------------
     # Construction de l'interface
@@ -1262,6 +1266,7 @@ class MainWindow(QMainWindow):
     # ── Tableau ───────────────────────────────────────────────────────
     def _refresh_table(self):
         folder = self.inp_folder.text().strip()
+        self._shown_folder = self._current_folder_key()
         self.table.setRowCount(0)
         if not folder or not os.path.isdir(folder):
             self._update_albumartist_check([])
@@ -1310,13 +1315,32 @@ class MainWindow(QMainWindow):
     def _reset_tagger_album_type(self, _text: str = ""):
         self._tagger_album_type = None
 
-    def _on_folder_changed(self):
-        """V2.6.1  Dossier valide (Entree / perte de focus / bouton « … ») : detecte le type d'album."""
+    def _current_folder_key(self) -> str:
+        """Chemin du « Dossier audio » normalisé, pour comparer deux dossiers."""
         folder = self.inp_folder.text().strip()
-        if folder and os.path.isdir(folder) and _has_mp3(folder):
-            self._detect_album_type()
+        return os.path.normpath(folder) if folder else ""
+
+    def _on_folder_changed(self):
+        """Dossier validé (Entrée / perte de focus / bouton « … ») : rafraîchit les panneaux.
+
+        Ne fait rien si le dossier n'a pas changé (editingFinished est aussi émis
+        à chaque simple perte de focus).
+        """
+        if self._current_folder_key() == self._shown_folder:
+            return
+
+        # Efface le type d'album du dossier précédent (recalculé par _refresh_table)
+        self._set_album_type_display(None)
+
+        busy = any(
+            w is not None and w.isRunning() for w in (self._worker, self._quality_worker)
+        )
+        if busy:
+            # Tagger ou analyse qualité en cours : rafraîchir sans effacer le Log
+            self._refresh_table()
+            self._refresh_images()
         else:
-            self._set_album_type_display(None)
+            self._on_refresh_clicked()
 
     def _update_album_type(self, tracks: list[dict]):
         """Appelee a chaque rafraichissement du tableau (voir _detect_album_type)."""
@@ -1808,14 +1832,6 @@ def _collect_tracks(folder: str) -> list[dict]:
 def _natural_key(name: str) -> list:
     """V2.6.6  Clé de tri : les nombres sont comparés comme des nombres."""
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
-
-
-def _has_mp3(folder: str) -> bool:
-    """V2.6.1  True si le dossier (sous-dossiers inclus) contient au moins un fichier MP3."""
-    for _, _, files in os.walk(folder):
-        if any(f.lower().endswith(".mp3") for f in files):
-            return True
-    return False
 
 
 def _read_tagger_version(script_path: str) -> str:
