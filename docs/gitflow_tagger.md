@@ -111,6 +111,7 @@ Déjà à jour.
 git checkout develop
 git merge main
 git push origin develop
+git checkout main
 
 ## create tag for a release
 ```bash

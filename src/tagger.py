@@ -107,6 +107,7 @@ options:
     V2.6.9  Fix Issue #34 Fix Issue #34Double click Mgmt Show track details 
     V2.7.0  Fix Issue #35 auto_update GUI
     V2.7.2  Fix Issue #32 Add visible Qsplitter handle for resizing
+    V2.8.0  Fix Issue #21 Add MP3 Mini Player (play/pause/stop) + volume control + track position slider
 """
 
 import shutil
@@ -147,7 +148,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.7.2"
+VERSION = "V2.8.0"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
