@@ -106,6 +106,7 @@ options:
     V2.6.8  Fix Issue #29 Track selection sub-Menu
     V2.6.9  Fix Issue #34 Fix Issue #34Double click Mgmt Show track details 
     V2.7.0  Fix Issue #35 auto_update GUI
+    V2.7.1  Fix Issue #32 Add visible Qsplitter handle for resizing
 """
 
 import shutil
@@ -146,7 +147,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.7.0"
+VERSION = "V2.7.1"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
