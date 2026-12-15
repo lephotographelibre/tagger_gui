@@ -46,8 +46,20 @@ from PyQt6.QtWidgets import (
     QStyle,
     QMenu,
     QFrame,
+    QSlider,
+    QToolButton,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QTimer, QPoint, QRect
+from PyQt6.QtCore import (
+    Qt,
+    QThread,
+    pyqtSignal,
+    QSize,
+    QTimer,
+    QPoint,
+    QRect,
+    QSettings,
+    QUrl,
+)
 from PyQt6.QtGui import (
     QColor,
     QIcon,
@@ -55,8 +67,11 @@ from PyQt6.QtGui import (
     QPainter,
     QFont,
     QKeySequence,
+    QShortcut,
     QTextCursor,
 )
+# V2.8.0  Lecteur de pistes (portable Linux / Windows : backend FFmpeg de Qt >= 6.5)
+from PyQt6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer
 
 from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3
@@ -149,6 +164,10 @@ class _AsteriskStyle(QProxyStyle):
     def styleHint(self, hint, option=None, widget=None, returnData=None):
         if hint == QStyle.StyleHint.SH_LineEdit_PasswordCharacter:
             return ord("*")
+        # V2.8.0  Un clic dans la rainure d'un curseur y place directement la poignée
+        #         (curseur de position du lecteur : clic = saut à cet endroit)
+        if hint == QStyle.StyleHint.SH_Slider_AbsoluteSetButtons:
+            return Qt.MouseButton.LeftButton.value
         return super().styleHint(hint, option, widget, returnData)
 
 
@@ -744,6 +763,206 @@ class _TrackDetailsDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
+# V2.8.0  Lecteur de pistes (barre en bas de la fenêtre principale)
+# ---------------------------------------------------------------------------
+_SETTINGS_ORG = "tagger"
+_SETTINGS_APP = "tagger_gui"
+_DEFAULT_VOLUME = 80  # 0..100, mémorisé entre deux lancements (QSettings)
+
+
+class _PlayerBar(QFrame):
+    """Barre de lecture : précédent / lecture-pause / stop / suivant, position, volume, ✕.
+
+    Masquée par défaut. Le moteur est QMediaPlayer (backend FFmpeg de Qt >= 6.5),
+    identique sous Linux et Windows. La barre ne connaît pas le tableau des pistes :
+    MainWindow lui donne les fichiers à jouer et traite « précédent / suivant ».
+    """
+
+    track_changed = pyqtSignal(str)  # chemin de la piste chargée ("" si libérée)
+    prev_requested = pyqtSignal()
+    next_requested = pyqtSignal()
+    error = pyqtSignal(str)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self._path = ""
+        self._seeking = False  # True pendant que l'utilisateur déplace le curseur
+        self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+
+        self._audio = QAudioOutput(self)
+        self._player = QMediaPlayer(self)
+        self._player.setAudioOutput(self._audio)
+
+        sp = QStyle.StandardPixmap
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(6)
+
+        self.btn_prev = self._make_button(sp.SP_MediaSkipBackward, "Piste précédente")
+        self.btn_play = self._make_button(sp.SP_MediaPlay, "Lecture / pause (espace)")
+        self.btn_stop = self._make_button(sp.SP_MediaStop, "Stop")
+        self.btn_next = self._make_button(sp.SP_MediaSkipForward, "Piste suivante")
+        for btn in (self.btn_prev, self.btn_play, self.btn_stop, self.btn_next):
+            layout.addWidget(btn)
+
+        # Position dans la piste (en millisecondes)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 0)
+        self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        layout.addWidget(self.slider, 1)
+
+        self.lbl_time = QLabel("0:00 / 0:00")
+        self.lbl_time.setMinimumWidth(
+            self.lbl_time.fontMetrics().horizontalAdvance("00:00 / 00:00") + 8
+        )
+        self.lbl_time.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.lbl_time)
+
+        # Volume
+        lbl_vol = QLabel()
+        lbl_vol.setPixmap(self.style().standardIcon(sp.SP_MediaVolume).pixmap(18, 18))
+        layout.addWidget(lbl_vol)
+        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.vol_slider.setRange(0, 100)
+        self.vol_slider.setFixedWidth(110)
+        self.vol_slider.setToolTip("Volume")
+        self.vol_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        layout.addWidget(self.vol_slider)
+
+        # Fermeture (extrémité droite)
+        self.btn_close = QToolButton()
+        self.btn_close.setText("✕")
+        self.btn_close.setAutoRaise(True)
+        self.btn_close.setToolTip("Fermer le lecteur")
+        self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        layout.addWidget(self.btn_close)
+
+        # Volume mémorisé
+        try:
+            volume = int(self._settings.value("player/volume", _DEFAULT_VOLUME, type=int))
+        except (TypeError, ValueError):
+            volume = _DEFAULT_VOLUME
+        self.vol_slider.setValue(max(0, min(100, volume)))
+        self._apply_volume(self.vol_slider.value(), save=False)
+        self.vol_slider.valueChanged.connect(self._apply_volume)
+
+        # Boutons
+        self.btn_prev.clicked.connect(self.prev_requested)
+        self.btn_next.clicked.connect(self.next_requested)
+        self.btn_play.clicked.connect(self.toggle_play)
+        self.btn_stop.clicked.connect(self._player.stop)
+        self.btn_close.clicked.connect(self._on_close_clicked)
+        self.set_nav_enabled(False, False)
+
+        # Position
+        self.slider.sliderPressed.connect(self._on_seek_pressed)
+        self.slider.sliderMoved.connect(self._show_time)
+        self.slider.sliderReleased.connect(self._on_seek_released)
+
+        # Lecteur
+        self._player.positionChanged.connect(self._on_position)
+        self._player.durationChanged.connect(self._on_duration)
+        self._player.playbackStateChanged.connect(self._on_state)
+        self._player.errorOccurred.connect(
+            lambda _err, msg: self.error.emit(msg or "erreur de lecture")
+        )
+
+    # ── Construction ─────────────────────────────────────────────────
+    def _make_button(self, pixmap: QStyle.StandardPixmap, tooltip: str) -> QToolButton:
+        button = QToolButton()
+        button.setIcon(self.style().standardIcon(pixmap))
+        button.setIconSize(QSize(20, 20))
+        button.setToolTip(tooltip)
+        button.setAutoRaise(True)
+        # Pas de focus : la barre d'espace reste dédiée au raccourci lecture / pause
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        return button
+
+    # ── API pour MainWindow ──────────────────────────────────────────
+    @property
+    def current_path(self) -> str:
+        """Chemin de la piste chargée ("" si aucune)."""
+        return self._path
+
+    def play_file(self, path: str):
+        """Charge et joue la piste ; affiche la barre si elle était masquée."""
+        self._path = path
+        self.setToolTip(os.path.basename(path))
+        self._player.setSource(QUrl.fromLocalFile(path))
+        self._player.play()
+        self.show()
+        self.track_changed.emit(path)
+
+    def toggle_play(self):
+        if not self._path:
+            return
+        if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._player.pause()
+        else:
+            self._player.play()
+
+    def release(self):
+        """Arrête la lecture et libère le fichier (verrouillé sous Windows tant qu'il est ouvert)."""
+        self._player.stop()
+        self._player.setSource(QUrl())
+        self._path = ""
+        self.setToolTip("")
+        self.track_changed.emit("")
+
+    def set_nav_enabled(self, prev_enabled: bool, next_enabled: bool):
+        self.btn_prev.setEnabled(prev_enabled)
+        self.btn_next.setEnabled(next_enabled)
+
+    # ── Slots internes ───────────────────────────────────────────────
+    def _on_close_clicked(self):
+        self.release()
+        self.hide()
+
+    def _apply_volume(self, value: int, save: bool = True):
+        # Le curseur est « perceptuel » : conversion vers le volume linéaire de Qt
+        linear = QAudio.convertVolume(
+            value / 100.0,
+            QAudio.VolumeScale.LogarithmicVolumeScale,
+            QAudio.VolumeScale.LinearVolumeScale,
+        )
+        self._audio.setVolume(linear)
+        if save:
+            self._settings.setValue("player/volume", value)
+
+    def _on_seek_pressed(self):
+        self._seeking = True
+
+    def _on_seek_released(self):
+        self._seeking = False
+        self._player.setPosition(self.slider.sliderPosition())
+
+    def _on_position(self, position_ms: int):
+        if not self._seeking:  # sinon le curseur lutterait contre la souris
+            self.slider.setValue(position_ms)
+            self._show_time(position_ms)
+
+    def _on_duration(self, duration_ms: int):
+        self.slider.setRange(0, max(0, duration_ms))
+        self._show_time(self.slider.value())
+
+    def _show_time(self, position_ms: int):
+        self.lbl_time.setText(
+            f"{_format_duration(position_ms / 1000)} / "
+            f"{_format_duration(self._player.duration() / 1000)}"
+        )
+
+    def _on_state(self, state: QMediaPlayer.PlaybackState):
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        icon = QStyle.StandardPixmap.SP_MediaPause if playing else QStyle.StandardPixmap.SP_MediaPlay
+        self.btn_play.setIcon(self.style().standardIcon(icon))
+        if state == QMediaPlayer.PlaybackState.StoppedState:
+            # Stop, fin de piste ou changement de piste : retour au début
+            self.slider.setValue(0)
+            self._show_time(0)
+
+
+# ---------------------------------------------------------------------------
 # Fenêtre principale
 # ---------------------------------------------------------------------------
 class MainWindow(QMainWindow):
@@ -813,6 +1032,20 @@ class MainWindow(QMainWindow):
         self.log_edit.customContextMenuRequested.connect(self._show_log_context_menu)
         log_vbox.addWidget(self.log_edit)
         root.addWidget(log_group)
+
+        # V2.8.0  Lecteur de pistes : masqué tant qu'aucune piste n'est jouée,
+        #         sur toute la largeur de la fenêtre, sous le Log
+        self.player_bar = _PlayerBar()
+        self.player_bar.hide()
+        self.player_bar.track_changed.connect(self._on_player_track_changed)
+        self.player_bar.prev_requested.connect(lambda: self._play_adjacent(-1))
+        self.player_bar.next_requested.connect(lambda: self._play_adjacent(1))
+        self.player_bar.error.connect(self._on_player_error)
+        root.addWidget(self.player_bar)
+        # Barre d'espace : lecture / pause quand le lecteur est affiché
+        # (les champs de saisie gardent la barre d'espace pour le texte)
+        self._play_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self._play_shortcut.activated.connect(self._on_space_pressed)
 
         # Information si le token a été lu depuis l'environnement
         if self._token_from_env_loaded:
@@ -1215,6 +1448,11 @@ class MainWindow(QMainWindow):
             # Mémorisé dans le champ pour les exécutions suivantes (session en cours)
             self.inp_token.setText(token)
 
+        # V2.8.0  Le tagger réécrit / renomme les MP3 : la lecture est arrêtée et le
+        #         fichier libéré (sous Windows, un fichier en lecture est verrouillé).
+        #         Le lecteur reste affiché.
+        self.player_bar.release()
+
         self.btn_run.setEnabled(False)
         self._tagger_album_type = None  # V2.6.0
         self._tagger_album_dominant = None  # V2.6.1
@@ -1316,6 +1554,9 @@ class MainWindow(QMainWindow):
             q_item.setForeground(QColor(fg))
             self.table.setItem(row, 7, q_item)
 
+        # V2.8.0  Le tableau vient d'être reconstruit : remettre le ▶ sur la piste jouée
+        self._mark_playing_row(self.player_bar.current_path)
+
     # V2.6.0  Type d'album ───────────────────────────────────────────
     def _reset_tagger_album_type(self, _text: str = ""):
         self._tagger_album_type = None
@@ -1336,6 +1577,8 @@ class MainWindow(QMainWindow):
 
         # Efface le type d'album du dossier précédent (recalculé par _refresh_table)
         self._set_album_type_display(None)
+        # V2.8.0  La piste jouée appartient au dossier précédent : lecture arrêtée
+        self.player_bar.release()
 
         busy = any(
             w is not None and w.isRunning() for w in (self._worker, self._quality_worker)
@@ -1615,7 +1858,7 @@ class MainWindow(QMainWindow):
 
     # ── Menu contextuel du tableau des pistes (V2.7.0) ────────────────
     def _show_track_context_menu(self, pos: QPoint):
-        """Clic droit sur une piste : « Affiche détails » et « Jouer » (grisé)."""
+        """Clic droit sur une piste : « Affiche détails » et « Jouer »."""
         item = self.table.itemAt(pos)
         if item is None:
             return  # clic dans une zone vide du tableau
@@ -1628,9 +1871,9 @@ class MainWindow(QMainWindow):
         act_details = menu.addAction("Affiche détails")
         act_details.triggered.connect(lambda: self._show_track_details(path))
 
-        # Issue #21 : la lecture sera mise en œuvre plus tard
+        # V2.8.0  Issue #21 : lecture dans le lecteur en bas de la fenêtre
         act_play = menu.addAction("▶ Jouer")
-        act_play.setEnabled(False)
+        act_play.triggered.connect(lambda: self._play_track(path))
 
         menu.exec(self.table.viewport().mapToGlobal(pos))
         menu.deleteLater()
@@ -1647,6 +1890,62 @@ class MainWindow(QMainWindow):
             return
         dlg = _TrackDetailsDialog(path, self)
         dlg.show()
+
+    # ── Lecteur de pistes (V2.8.0) ────────────────────────────────────
+    def _play_track(self, path: str):
+        """« Jouer » : charge la piste dans le lecteur (qui apparaît s'il était masqué)."""
+        if not path or not os.path.isfile(path):
+            QMessageBox.warning(self, "Piste introuvable", f"Fichier introuvable :\n{path}")
+            return
+        self.player_bar.play_file(path)
+
+    def _row_of_path(self, path: str) -> int:
+        """Ligne du tableau correspondant au fichier (-1 si absent)."""
+        if path:
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) == path:
+                    return row
+        return -1
+
+    def _mark_playing_row(self, path: str):
+        """▶ et gras devant le nom de la piste en cours ; rien si path est vide."""
+        play_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
+        playing_row = self._row_of_path(path)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is None:
+                continue
+            is_playing = row == playing_row
+            item.setIcon(play_icon if is_playing else QIcon())
+            font = item.font()
+            font.setBold(is_playing)
+            item.setFont(font)
+
+    def _on_player_track_changed(self, path: str):
+        """Piste chargée ou libérée : marque la ligne et règle « précédent / suivant »."""
+        self._mark_playing_row(path)
+        row = self._row_of_path(path)
+        self.player_bar.set_nav_enabled(row > 0, 0 <= row < self.table.rowCount() - 1)
+
+    def _play_adjacent(self, delta: int):
+        """Boutons « précédent / suivant » : piste voisine dans l'ordre du tableau."""
+        current = self._row_of_path(self.player_bar.current_path)
+        if current < 0:
+            return
+        row = current + delta
+        if not 0 <= row < self.table.rowCount():
+            return
+        self.table.selectRow(row)
+        self._play_track(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole))
+
+    def _on_space_pressed(self):
+        if self.player_bar.isVisible():
+            self.player_bar.toggle_play()
+
+    def _on_player_error(self, message: str):
+        esc = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        self._append_log(f"<b style='color:#e53935'>✗ Lecture : {esc}</b>")
 
     # ── Menu contextuel du Log (V2.6.2) ───────────────────────────────
     def _build_log_menu(self, view: QTextEdit | None = None) -> QMenu:
