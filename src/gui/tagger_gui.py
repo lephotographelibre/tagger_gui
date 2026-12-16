@@ -40,7 +40,6 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QSplitter,
     QHeaderView,
-    QGridLayout,
     QScrollArea,
     QProxyStyle,
     QStyle,
@@ -229,16 +228,59 @@ class _QualityWorker(QThread):
 
 
 # ---------------------------------------------------------------------------
-# Label cliquable – utilisé pour les miniatures d'images album
+# V2.8.1  Miniatures des images album, redimensionnées avec le panneau
 # ---------------------------------------------------------------------------
-class _ClickableLabel(QLabel):
-    """QLabel qui émet clicked(str) avec le chemin du fichier source."""
+_THUMB_MIN = 100  # en dessous de cette taille de case, on passe au défilement
+_THUMB_SPACING = 4
+_THUMB_BORDER = 1
+# Plus grand côté conservé en mémoire (la visionneuse relit le fichier d'origine)
+_THUMB_SOURCE_MAX = 1600
+
+
+class _Thumbnail(QWidget):
+    """Miniature cliquable : le cadre épouse l'image, émet clicked(chemin)."""
 
     clicked = pyqtSignal(str)
 
-    def __init__(self, image_path: str, parent: QWidget | None = None):
+    def __init__(self, image_path: str, pixmap: QPixmap, parent: QWidget | None = None):
         super().__init__(parent)
         self._image_path = image_path
+        if max(pixmap.width(), pixmap.height()) > _THUMB_SOURCE_MAX:
+            pixmap = pixmap.scaled(
+                QSize(_THUMB_SOURCE_MAX, _THUMB_SOURCE_MAX),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        self._pixmap = pixmap
+        self._cache = QPixmap()  # image à la taille affichée
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)  # redessin au survol
+
+    def fitted_size(self, cell: QSize) -> QSize:
+        """Taille de la miniature (cadre compris) tenant dans « cell », sans déformation."""
+        border = 2 * _THUMB_BORDER
+        size = self._pixmap.size().scaled(
+            cell - QSize(border, border), Qt.AspectRatioMode.KeepAspectRatio
+        )
+        return size + QSize(border, border)
+
+    def paintEvent(self, _ev):
+        b = _THUMB_BORDER
+        target = self.rect().adjusted(b, b, -b, -b)
+        # Taille en pixels réels : image nette sur un écran à 125 %, 150 %…
+        ratio = self.devicePixelRatioF()
+        wanted = QSize(round(target.width() * ratio), round(target.height() * ratio))
+        if wanted.isEmpty():
+            return
+        if self._cache.size() != wanted:
+            self._cache = self._pixmap.scaled(
+                wanted,
+                Qt.AspectRatioMode.IgnoreAspectRatio,  # proportions déjà respectées
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor("#2196F3" if self.underMouse() else "#cccccc"))
+        painter.drawPixmap(target, self._cache)
 
     # V2.6.6  Fix Issue #9 : l'appui ET le relâchement sont traités par la miniature
     def mousePressEvent(self, ev):
@@ -256,6 +298,103 @@ class _ClickableLabel(QLabel):
             self.clicked.emit(self._image_path)
         else:
             super().mouseReleaseEvent(ev)
+
+
+class _ThumbnailArea(QScrollArea):
+    """Zone « Images album » : choisit la grille qui affiche les images au plus grand.
+
+    Toutes les images sont visibles sans défilement, tant que les cases mesurent
+    au moins _THUMB_MIN pixels ; sinon un défilement vertical apparaît.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._thumbs: list[_Thumbnail] = []
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._container = QWidget()
+        self.setWidget(self._container)
+
+    def clear(self):
+        for thumb in self._thumbs:
+            thumb.hide()
+            thumb.deleteLater()
+        self._thumbs = []
+        self._relayout()
+
+    def add(self, thumb: _Thumbnail):
+        """Ajoute une miniature ; appeler refresh() après la dernière."""
+        thumb.setParent(self._container)
+        thumb.show()
+        self._thumbs.append(thumb)
+
+    def refresh(self):
+        self._relayout()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._relayout()
+
+    def _best_columns(self, width: int, height: int) -> int:
+        """Nombre de colonnes donnant la plus grande surface d'image (0 : aucun ne tient)."""
+        best_cols, best_area = 0, 0
+        count = len(self._thumbs)
+        for cols in range(1, count + 1):
+            rows = (count + cols - 1) // cols
+            cell = QSize(
+                (width - (cols - 1) * _THUMB_SPACING) // cols,
+                (height - (rows - 1) * _THUMB_SPACING) // rows,
+            )
+            if min(cell.width(), cell.height()) < _THUMB_MIN:
+                continue
+            sizes = [t.fitted_size(cell) for t in self._thumbs]
+            area = sum(s.width() * s.height() for s in sizes)
+            if area > best_area:
+                best_cols, best_area = cols, area
+        return best_cols
+
+    def _relayout(self):
+        # Taille disponible sans barre de défilement : stable, donc pas d'oscillation
+        avail = self.maximumViewportSize()
+        width, height = avail.width(), avail.height()
+        count = len(self._thumbs)
+        if not count:
+            self._container.resize(width, height)
+            return
+
+        cols = self._best_columns(width, height)
+        if cols:
+            rows = (count + cols - 1) // cols
+            cell = QSize(
+                (width - (cols - 1) * _THUMB_SPACING) // cols,
+                (height - (rows - 1) * _THUMB_SPACING) // rows,
+            )
+        else:  # trop d'images : cases carrées et défilement vertical
+            width -= self.verticalScrollBar().sizeHint().width()
+            cols = max(1, (width + _THUMB_SPACING) // (_THUMB_MIN + _THUMB_SPACING))
+            cols = min(cols, count)
+            rows = (count + cols - 1) // cols
+            side = max(1, (width - (cols - 1) * _THUMB_SPACING) // cols)
+            cell = QSize(side, side)
+
+        sizes = [t.fitted_size(cell) for t in self._thumbs]
+        # Colonnes et lignes ajustées aux images : pas de vide entre elles
+        col_w = [max(s.width() for s in sizes[c::cols]) for c in range(cols)]
+        row_h = [max(s.height() for s in sizes[r * cols : (r + 1) * cols]) for r in range(rows)]
+        total_w = sum(col_w) + (cols - 1) * _THUMB_SPACING
+        total_h = sum(row_h) + (rows - 1) * _THUMB_SPACING
+        x0 = max(0, (width - total_w) // 2)
+
+        for i, (thumb, size) in enumerate(zip(self._thumbs, sizes)):
+            r, c = divmod(i, cols)
+            x = x0 + sum(col_w[:c]) + c * _THUMB_SPACING
+            y = sum(row_h[:r]) + r * _THUMB_SPACING
+            thumb.setGeometry(
+                x + (col_w[c] - size.width()) // 2,
+                y + (row_h[r] - size.height()) // 2,
+                size.width(),
+                size.height(),
+            )
+        self._container.resize(width, total_h)
 
 
 # ---------------------------------------------------------------------------
@@ -1195,13 +1334,8 @@ class MainWindow(QMainWindow):
         img_vbox = QVBoxLayout(img_grp)
         img_vbox.setContentsMargins(4, 4, 4, 4)
 
-        self._scroll_images = QScrollArea()
-        self._scroll_images.setWidgetResizable(True)
-        self._images_container = QWidget()
-        self._images_grid = QGridLayout(self._images_container)
-        self._images_grid.setSpacing(4)
-        self._scroll_images.setWidget(self._images_container)
-        img_vbox.addWidget(self._scroll_images)
+        self._thumbnails = _ThumbnailArea()  # V2.8.1
+        img_vbox.addWidget(self._thumbnails)
 
         img_grp.setLayout(img_vbox)
         vbox.addWidget(img_grp, stretch=1)
@@ -1779,10 +1913,7 @@ class MainWindow(QMainWindow):
             viewer.close()
 
         # Vider les images précédentes
-        while self._images_grid.count():
-            w = self._images_grid.takeAt(0).widget()
-            if w:
-                w.deleteLater()
+        self._thumbnails.clear()
         self._image_paths = []
 
         folder = self.inp_folder.text().strip()
@@ -1796,29 +1927,17 @@ class MainWindow(QMainWindow):
             key=_natural_key,
         )
 
-        COLS = 3
-        for idx, name in enumerate(img_files):
+        for name in img_files:
             full_path = os.path.join(folder, name)
             pix = QPixmap(full_path)
             if pix.isNull():
                 continue
-            thumb = pix.scaled(
-                QSize(110, 110),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
             self._image_paths.append(full_path)
-            lbl = _ClickableLabel(full_path)
-            lbl.setPixmap(thumb)
-            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setToolTip(f"{name}\n(cliquez pour ouvrir)")
-            lbl.setStyleSheet(
-                "_ClickableLabel { border:1px solid #ccc; border-radius:4px;"
-                " padding:2px; background:#fff; }"
-                " _ClickableLabel:hover { border-color:#2196F3; }"
-            )
-            lbl.clicked.connect(self._open_image_viewer)
-            self._images_grid.addWidget(lbl, idx // COLS, idx % COLS)
+            thumb = _Thumbnail(full_path, pix)
+            thumb.setToolTip(f"{name}\n(cliquez pour ouvrir)")
+            thumb.clicked.connect(self._open_image_viewer)
+            self._thumbnails.add(thumb)
+        self._thumbnails.refresh()
 
     # ── Visionneuse image ─────────────────────────────────────────────
     def _open_image_viewer(self, image_path: str):
