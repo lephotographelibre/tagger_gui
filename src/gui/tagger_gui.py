@@ -1366,12 +1366,14 @@ class MainWindow(QMainWindow):
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
 
+        # V2.8.2  Colonnes redimensionnables à la souris (mode Interactive).
+        #         Stretch / ResizeToContents imposent la largeur et bloquent le glisser.
+        #         Les largeurs sont ajustées au contenu à chaque rafraîchissement
+        #         (_fit_table_columns) puis restent modifiables par l'utilisateur.
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Fichier
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # N°
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # Titre
-        for c in (3, 4, 5, 6, 7):
-            hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hdr.setMinimumSectionSize(40)
+        hdr.setStretchLastSection(True)  # la dernière colonne (Qualité) comble l'espace libre
 
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -1690,6 +1692,22 @@ class MainWindow(QMainWindow):
 
         # V2.8.0  Le tableau vient d'être reconstruit : remettre le ▶ sur la piste jouée
         self._mark_playing_row(self.player_bar.current_path)
+        # V2.8.2  Largeurs ajustées au contenu (modifiables ensuite par l'utilisateur)
+        self._fit_table_columns()
+
+    # V2.8.2  Largeur initiale des colonnes ────────────────────────────
+    _COL_MAX_WIDTH = 450  # plafond de l'ajustement automatique (noms de fichier / titres longs)
+
+    def _fit_table_columns(self):
+        """Ajuste chaque colonne à son contenu, plafonnée à _COL_MAX_WIDTH.
+
+        Appelée après chaque reconstruction du tableau ; l'utilisateur peut ensuite
+        modifier les largeurs en tirant sur les séparateurs de l'en-tête.
+        """
+        self.table.resizeColumnsToContents()
+        for col in range(self.table.columnCount() - 1):  # la dernière est étirée
+            if self.table.columnWidth(col) > self._COL_MAX_WIDTH:
+                self.table.setColumnWidth(col, self._COL_MAX_WIDTH)
 
     # V2.6.0  Type d'album ───────────────────────────────────────────
     def _reset_tagger_album_type(self, _text: str = ""):
