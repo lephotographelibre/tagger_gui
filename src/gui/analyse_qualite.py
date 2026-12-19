@@ -2,23 +2,16 @@
 # -*- coding: utf-8 -*-
 """analyse_qualite – Analyse de la qualité des fichiers MP3 d'un dossier.
 
-Ce module reprend le code de 33-mp3_quality_analyzer.py, avec ces différences :
-  - pas de rapport CSV ;
-  - pas de spectrogramme sauf pour les pistes douteuses
-    (dans le sous-dossier « spectrograms_suspects ») ;
-  - tout ce qui doit être affiché passe par une fonction `log(texte)` :
-    l'interface graphique (tagger_gui) l'utilise pour remplir sa fenêtre de Log.
+Améliorations Fix Issue #39 : Analyse multi-segments + ratio HF + score global
+  - Analyse multi-segments (début / milieu / fin)
+  - Ratio d'énergie haute fréquence (HF)
+  - Score de qualité global 0-100 + libellé
+  - Pas de rapport CSV
+  - Spectrogrammes uniquement pour les pistes douteuses
+  - Tout affichage passe par la fonction log()
 
-Principe : un MP3 de mauvaise qualité (ou un « faux » haut débit) se reconnaît
-à une chute brutale du son à une hauteur précise (comme un coup de ciseaux).
-Le script cherche cette chute. S'il n'en trouve pas, il ne conclut PAS que le
-fichier est excellent : il écrit « Pas de coupure franche détectée ».
-
-Utilisation seule (test en ligne de commande) :
-    python analyse_qualite.py "/home/jm/Audio/MP3/"
-
-Dépendances :
-    pip install mutagen librosa soundfile matplotlib numpy pandas tqdm
+Utilisation :
+    python analyse_qualite.py "/chemin/vers/dossier"
 """
 
 import io
@@ -34,11 +27,15 @@ warnings.filterwarnings("ignore")
 # RÉGLAGES
 # ============================================================
 
-DROP_DB_DEFAULT = 15      # chute minimale (en dB) pour parler de "coupure franche"
-SEARCH_MIN_HZ = 4000      # on cherche la coupure à partir de cette hauteur
-SEARCH_MAX_HZ = 21500     # ... jusqu'à cette hauteur
-LOW_BITRATE_KBPS = 128    # en dessous, on signale "débit faible"
+DROP_DB_DEFAULT = 15          # chute minimale (dB) pour parler de "coupure franche"
+SEARCH_MIN_HZ = 4000
+SEARCH_MAX_HZ = 21500
+LOW_BITRATE_KBPS = 128
 SPECTRO_DIRNAME = "spectrograms_suspects"
+
+# Nouveaux réglages
+HF_RATIO_THRESHOLD = 0.08
+SEGMENT_DURATION = 20.0       # durée d'un segment (secondes)
 
 
 # ============================================================
@@ -63,6 +60,86 @@ def estimate_quality(cutoff_hz: float | None) -> str:
         return "Très faible (<128 kbps)"
 
 
+def compute_quality_score(
+    cutoff_hz: float | None,
+    bitrate_kbps: float | None,
+    hf_ratio: float | None,
+    douteux: bool,
+) -> tuple[int, str]:
+    """
+    Retourne (score 0-100, libellé).
+    Plus le score est haut, meilleure est la cohérence qualité réelle / bitrate déclaré.
+    """
+    score = 50  # base neutre
+
+    # --- Contribution du cutoff ---
+    if cutoff_hz is None:
+        score += 15
+    else:
+        if cutoff_hz >= 19800:
+            score += 40
+        elif cutoff_hz >= 19500:
+            score += 32
+        elif cutoff_hz >= 18500:
+            score += 22
+        elif cutoff_hz >= 17000:
+            score += 10
+        elif cutoff_hz >= 15500:
+            score -= 5
+        else:
+            score -= 20
+
+    # --- Cohérence avec le bitrate déclaré ---
+    if bitrate_kbps is not None and bitrate_kbps > 0:
+        if bitrate_kbps >= 320:
+            expected_min = 19500
+        elif bitrate_kbps >= 256:
+            expected_min = 18500
+        elif bitrate_kbps >= 192:
+            expected_min = 17000
+        else:
+            expected_min = 15500
+
+        if cutoff_hz is not None:
+            if cutoff_hz >= expected_min:
+                score += 15
+            else:
+                gap = expected_min - cutoff_hz
+                score -= min(35, int(gap / 150))
+
+    # --- Ratio haute fréquence ---
+    if hf_ratio is not None:
+        if hf_ratio >= 0.12:
+            score += 12
+        elif hf_ratio >= 0.08:
+            score += 6
+        elif hf_ratio < 0.03:
+            score -= 15
+        elif hf_ratio < 0.05:
+            score -= 8
+
+    # --- Malus si suspect ---
+    if douteux:
+        score -= 20
+
+    score = max(0, min(100, score))
+
+    if score >= 85:
+        label = "Excellent"
+    elif score >= 70:
+        label = "Très bon"
+    elif score >= 55:
+        label = "Bon"
+    elif score >= 40:
+        label = "Moyen"
+    elif score >= 25:
+        label = "Faible"
+    else:
+        label = "Très faible"
+
+    return score, label
+
+
 def get_basic_info(filepath: Path) -> dict:
     from mutagen.mp3 import MP3
 
@@ -77,6 +154,10 @@ def get_basic_info(filepath: Path) -> dict:
         "bitrate_mode": None,
         "cutoff_hz": None,
         "estimated_quality": None,
+        "hf_ratio": None,
+        "quality_score": None,
+        "quality_label": None,
+        "segments_ok": 0,
         "alerte": "",
         "douteux": False,
         "spectrum_error": None,
@@ -101,8 +182,8 @@ def get_basic_info(filepath: Path) -> dict:
 
 def analyze_cutoff(filepath: Path, drop_db: float = DROP_DB_DEFAULT) -> dict:
     """
-    Cherche la plus forte chute de niveau sonore entre SEARCH_MIN_HZ et
-    SEARCH_MAX_HZ. Si la chute dépasse `drop_db`, c'est une coupure franche.
+    Analyse multi-segments (début / milieu / fin) + calcul du ratio HF.
+    On conserve le cutoff le plus bas (le plus pessimiste).
     """
     import numpy as np
     import librosa
@@ -110,53 +191,104 @@ def analyze_cutoff(filepath: Path, drop_db: float = DROP_DB_DEFAULT) -> dict:
     result = {
         "cutoff_hz": None,
         "estimated_quality": None,
+        "hf_ratio": None,
         "spectrum_error": None,
+        "segments_ok": 0,
     }
-    try:
-        y, sr = librosa.load(str(filepath), sr=44100, mono=True, duration=60)
 
-        n_fft = 4096
-        if len(y) < n_fft:
+    try:
+        # Chargement une seule fois (max ~90 s)
+        y_full, sr = librosa.load(str(filepath), sr=44100, mono=True, duration=90)
+        total_dur = len(y_full) / sr
+
+        if total_dur < 8:
             raise ValueError("Fichier trop court pour être analysé")
 
-        S = np.abs(librosa.stft(y, n_fft=n_fft, hop_length=1024))
-        freqs = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
+        n_fft = 4096
+        hop = 1024
+        cutoffs = []
+        hf_ratios = []
 
-        # Niveau moyen par hauteur de son, en valeur absolue
-        level_db = librosa.amplitude_to_db(
-            np.mean(S, axis=1), ref=1.0, amin=1e-10, top_db=None
-        )
+        # Positions des segments
+        if total_dur <= 25:
+            positions = [0.0]
+        else:
+            positions = [
+                0.0,
+                max(0.0, (total_dur - SEGMENT_DURATION) / 2),
+                max(0.0, total_dur - SEGMENT_DURATION - 0.5),
+            ]
 
-        # Lissage (~430 Hz) sans effet de bord
-        k = 40
-        padded = np.pad(level_db, (k // 2, k - 1 - k // 2), mode="edge")
-        smooth = np.convolve(padded, np.ones(k) / k, mode="valid")
+        for start in positions:
+            end = min(start + SEGMENT_DURATION, total_dur)
+            start_sample = int(start * sr)
+            end_sample = int(end * sr)
+            y = y_full[start_sample:end_sample]
 
-        # Comparaison du niveau avec celui ~500 Hz plus haut
-        step = 47
-        i_min = int(np.searchsorted(freqs, SEARCH_MIN_HZ))
-        i_max = int(np.searchsorted(freqs, SEARCH_MAX_HZ))
-        i_max = min(i_max, len(smooth) - step)
-        if i_max <= i_min:
-            raise ValueError("Plage de recherche invalide")
+            if len(y) < n_fft:
+                continue
 
-        drops = smooth[i_min:i_max] - smooth[i_min + step:i_max + step]
-        best = int(np.argmax(drops))
+            S = np.abs(librosa.stft(y, n_fft=n_fft, hop_length=hop))
+            freqs = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
 
-        if drops[best] >= drop_db:
-            cutoff = float(freqs[i_min + best + step // 2])
-            result["cutoff_hz"] = round(cutoff)
-            result["estimated_quality"] = estimate_quality(cutoff)
+            # Niveau moyen par bande de fréquence
+            level_db = librosa.amplitude_to_db(
+                np.mean(S, axis=1), ref=1.0, amin=1e-10, top_db=None
+            )
+
+            # Lissage
+            k = 40
+            padded = np.pad(level_db, (k // 2, k - 1 - k // 2), mode="edge")
+            smooth = np.convolve(padded, np.ones(k) / k, mode="valid")
+
+            # Recherche de la plus forte chute
+            step = 47
+            i_min = int(np.searchsorted(freqs, SEARCH_MIN_HZ))
+            i_max = int(np.searchsorted(freqs, SEARCH_MAX_HZ))
+            i_max = min(i_max, len(smooth) - step)
+
+            if i_max > i_min:
+                drops = smooth[i_min:i_max] - smooth[i_min + step : i_max + step]
+                best = int(np.argmax(drops))
+                if drops[best] >= drop_db:
+                    cutoff = float(freqs[i_min + best + step // 2])
+                    cutoffs.append(cutoff)
+
+            # Ratio énergie haute fréquence (>16 kHz) / bande moyenne (2-8 kHz)
+            mask_mid = (freqs >= 2000) & (freqs <= 8000)
+            mask_hf = (freqs >= 16000) & (freqs <= 20000)
+
+            energy_mid = np.mean(S[mask_mid, :]) if np.any(mask_mid) else 1e-12
+            energy_hf = np.mean(S[mask_hf, :]) if np.any(mask_hf) else 1e-12
+
+            ratio = float(energy_hf / (energy_mid + 1e-12))
+            hf_ratios.append(ratio)
+
+        result["segments_ok"] = len(hf_ratios)
+
+        if cutoffs:
+            # On prend le cutoff le plus bas (pessimiste)
+            result["cutoff_hz"] = round(min(cutoffs))
+            result["estimated_quality"] = estimate_quality(result["cutoff_hz"])
         else:
             result["cutoff_hz"] = None
             result["estimated_quality"] = estimate_quality(None)
+
+        if hf_ratios:
+            result["hf_ratio"] = round(float(np.median(hf_ratios)), 4)
+
     except Exception as e:
         result["spectrum_error"] = str(e)
+
     return result
 
 
-def generate_spectrogram(filepath: Path, output_dir: Path, cutoff: float | None = None,
-                         suffix: str = "_suspect") -> str:
+def generate_spectrogram(
+    filepath: Path,
+    output_dir: Path,
+    cutoff: float | None = None,
+    suffix: str = "_suspect",
+) -> str:
     import numpy as np
     import pandas as pd
     import librosa
@@ -174,10 +306,19 @@ def generate_spectrogram(filepath: Path, output_dir: Path, cutoff: float | None 
         plt.colorbar(format="%+2.0f dB")
 
         has_cutoff = cutoff is not None and not pd.isna(cutoff)
-        plt.title(f"{filepath.name}  |  Cutoff ≈ {cutoff:.0f} Hz" if has_cutoff else filepath.name)
+        plt.title(
+            f"{filepath.name}  |  Cutoff ≈ {cutoff:.0f} Hz"
+            if has_cutoff
+            else filepath.name
+        )
         if has_cutoff:
-            plt.axhline(y=cutoff, color="cyan", linestyle="--", lw=1.5,
-                        label=f"Cutoff {cutoff:.0f} Hz")
+            plt.axhline(
+                y=cutoff,
+                color="cyan",
+                linestyle="--",
+                lw=1.5,
+                label=f"Cutoff {cutoff:.0f} Hz",
+            )
             plt.legend(loc="upper right")
         plt.ylim(0, min(22050, sr // 2))
         plt.tight_layout()
@@ -195,15 +336,19 @@ def analyze_one(filepath: Path, drop_db: float = DROP_DB_DEFAULT) -> dict:
     info = get_basic_info(filepath)
     if info["error"]:
         info["alerte"] = "❌ Fichier illisible"
+        info["quality_score"] = 0
+        info["quality_label"] = "Erreur"
         return info
 
+    # Analyse spectrale multi-segments + ratio HF
     info.update(analyze_cutoff(filepath, drop_db))
 
     bitrate = info.get("bitrate_kbps") or 0
     cutoff = info.get("cutoff_hz")
-    # Pas de coupure détectée -> on ne soupçonne rien (valeur très haute)
     cutoff_cmp = cutoff if cutoff is not None else 99999
+    hf_ratio = info.get("hf_ratio")
 
+    # --- Règles de suspicion ---
     if bitrate >= 320 and cutoff_cmp < 19500:
         info["alerte"] = "⚠️ FORT SUSPECT (320 kbps avec cutoff bas)"
         info["douteux"] = True
@@ -213,12 +358,25 @@ def analyze_one(filepath: Path, drop_db: float = DROP_DB_DEFAULT) -> dict:
     elif bitrate >= 192 and cutoff_cmp < 17000:
         info["alerte"] = "⚠️ Qualité inférieure au bitrate annoncé"
         info["douteux"] = True
+    elif hf_ratio is not None and hf_ratio < 0.025 and bitrate >= 192:
+        info["alerte"] = "⚠️ Énergie HF anormalement faible"
+        info["douteux"] = True
     elif 0 < bitrate < LOW_BITRATE_KBPS:
         info["alerte"] = f"ℹ️ Débit faible (< {LOW_BITRATE_KBPS} kbps)"
         info["douteux"] = False
     else:
         info["alerte"] = ""
         info["douteux"] = False
+
+    # --- Score global ---
+    score, label = compute_quality_score(
+        cutoff_hz=cutoff,
+        bitrate_kbps=bitrate if bitrate > 0 else None,
+        hf_ratio=hf_ratio,
+        douteux=info["douteux"],
+    )
+    info["quality_score"] = score
+    info["quality_label"] = label
 
     return info
 
@@ -259,8 +417,9 @@ def analyser_dossier(
         return 1
 
     try:
-        files = sorted(p for p in path.iterdir()
-                       if p.is_file() and p.suffix.lower() == ".mp3")
+        files = sorted(
+            p for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".mp3"
+        )
     except PermissionError:
         log(f"❌ Accès refusé au dossier : {path}")
         return 1
@@ -281,15 +440,18 @@ def analyser_dossier(
         import librosa  # noqa: F401
         import mutagen  # noqa: F401
     except ImportError as e:
-        log(f"❌ Bibliothèque manquante : {e}. "
+        log(
+            f"❌ Bibliothèque manquante : {e}. "
             "Installez-la avec : pip install mutagen librosa soundfile "
-            "matplotlib numpy pandas tqdm")
+            "matplotlib numpy pandas tqdm"
+        )
         return 1
 
     # --- En-tête ---------------------------------------------------
     log(f"🔍 Analyse de {len(files)} fichier(s) MP3...")
     log(f"📁 Dossier de l'album : {path}")
     log(f"🎚️  Seuil de chute     : {seuil_chute} dB")
+    log(f"🧩 Segments analysés   : début / milieu / fin ({SEGMENT_DURATION:.0f} s)")
     log("")
 
     # --- Analyse en parallèle -------------------------------------
@@ -297,9 +459,18 @@ def analyser_dossier(
     barre = io.StringIO()
     try:
         with ThreadPoolExecutor(max_workers=jobs) as executor:
-            futures = {executor.submit(analyze_one, f, seuil_chute): f for f in files}
-            for future in tqdm(as_completed(futures), total=len(files),
-                               desc="Analyse", unit="fichier", file=barre, ncols=100, ascii=False):
+            futures = {
+                executor.submit(analyze_one, f, seuil_chute): f for f in files
+            }
+            for future in tqdm(
+                as_completed(futures),
+                total=len(files),
+                desc="Analyse",
+                unit="fichier",
+                file=barre,
+                ncols=100,
+                ascii=False,
+            ):
                 results.append(future.result())
     except Exception as e:
         log(f"❌ Erreur pendant l'analyse : {e}")
@@ -325,8 +496,12 @@ def analyser_dossier(
         else:
             log(f"📊 Génération de {len(suspects)} spectrogramme(s)...")
             for _, row in suspects.iterrows():
-                res = generate_spectrogram(Path(row["chemin"]), spec_dir,
-                                           row.get("cutoff_hz"), "_suspect")
+                res = generate_spectrogram(
+                    Path(row["chemin"]),
+                    spec_dir,
+                    row.get("cutoff_hz"),
+                    "_suspect",
+                )
                 if res.startswith("Erreur"):
                     log(f"❌ Spectrogramme impossible pour {row['fichier']} : {res}")
             log(f"✅ Spectrogrammes sauvegardés dans : {spec_dir}")
@@ -334,16 +509,28 @@ def analyser_dossier(
         log("✅ Aucune piste douteuse détectée → pas de spectrogramme généré.")
 
     # --- Tableau des résultats -------------------------------------
-    colonnes = ["fichier", "bitrate_kbps", "bitrate_mode", "cutoff_hz",
-                "estimated_quality", "alerte"]
+    colonnes = [
+        "fichier",
+        "bitrate_kbps",
+        "bitrate_mode",
+        "cutoff_hz",
+        "hf_ratio",
+        "quality_score",
+        "quality_label",
+        "estimated_quality",
+        "alerte",
+    ]
     colonnes = [c for c in colonnes if c in df.columns]
 
     log("")
-    log("=" * 110)
+    log("=" * 120)
     log("RÉSULTATS DE L'ANALYSE")
-    log("=" * 110)
-    with pd.option_context("display.max_columns", None, "display.width", 220,
-                           "display.max_colwidth", 55):
+    log("=" * 120)
+    with pd.option_context(
+        "display.max_columns", None,
+        "display.width", 240,
+        "display.max_colwidth", 55,
+    ):
         for ligne in df[colonnes].to_string(index=False).split("\n"):
             log(ligne)
 
@@ -352,14 +539,28 @@ def analyser_dossier(
     log("-" * 60)
     log("STATISTIQUES")
     log("-" * 60)
+
     br = df["bitrate_kbps"].dropna()
     if len(br):
         log(f"Bitrate moyen déclaré        : {br.mean():.0f} kbps")
+
     co = df["cutoff_hz"].dropna()
     if len(co):
         log(f"Cutoff moyen (si détecté)    : {co.mean():.0f} Hz")
+
+    if "hf_ratio" in df.columns:
+        hf = df["hf_ratio"].dropna()
+        if len(hf):
+            log(f"Ratio HF moyen               : {hf.mean():.4f}")
+
+    if "quality_score" in df.columns:
+        qs = df["quality_score"].dropna()
+        if len(qs):
+            log(f"Score qualité moyen          : {qs.mean():.0f}/100")
+
     log(f"Sans coupure franche         : {int(df['cutoff_hz'].isna().sum())}")
     log(f"Pistes douteuses             : {len(suspects)}")
+
     n_err = int(df["error"].notna().sum() + df["spectrum_error"].notna().sum())
     if n_err:
         log(f"❌ Erreurs de lecture/analyse : {n_err} fichier(s) concerné(s)")
@@ -367,6 +568,7 @@ def analyser_dossier(
             for champ in ("error", "spectrum_error"):
                 if isinstance(row.get(champ), str) and row[champ]:
                     log(f"   - {row['fichier']} : {row[champ]}")
+
     return 0
 
 
