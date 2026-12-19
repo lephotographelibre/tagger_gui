@@ -110,6 +110,8 @@ options:
     V2.8.0  Fix Issue #21 Add MP3 Mini Player (play/pause/stop) + volume control + track position slider
     V2.8.1  Fix Issue #37 Resize images album
     V2.8.1  Fix Issue #38 Resizable columns in tracklist table
+    V2.9.0  Fix Issue #39 Amélioration Analyse Qualité - Analyse multi-segments + ratio HF + score global
+ 
 
     """
 
@@ -151,7 +153,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.8.2"
+VERSION = "V2.9.0"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
