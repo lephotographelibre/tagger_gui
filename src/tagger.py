@@ -111,7 +111,8 @@ options:
     V2.8.1  Fix Issue #37 Resize images album
     V2.8.1  Fix Issue #38 Resizable columns in tracklist table
     V2.9.0  Fix Issue #39 Amélioration Analyse Qualité - Analyse multi-segments + ratio HF + score global
- 
+    V2.9.1  MAJ README et README FR + Screenshots
+    V2.9.2  Fix Issue #42 MP3_SAVE Removal Popup  
 
     """
 
@@ -153,7 +154,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.9.0"
+VERSION = "V2.9.2"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
@@ -455,7 +456,7 @@ def copier_repertoire(src, save):
 
     except FileExistsError:
         logging.error(
-            f"--- copier_repertoire() - Le dossier de sauvegarde existe deje : '{chemin_destination_final}'"
+            f"--- copier_repertoire() - Le dossier de sauvegarde existe déjà : '{chemin_destination_final}'"
         )
         logging.error(
             f"--- copier_repertoire() - Veuillez le supprimer ou choisir une autre destination avant de reessayer."
@@ -2140,7 +2141,7 @@ if __name__ == "__main__":
         sys.exit(2)
 
     logging.info(
-        f"------ Demarrage barcode {VERSION} -----------------------------------------"
+        f"------ Démarrage tagger {VERSION} -----------------------------------------"
     )
 
     # - Sauvegrade comme variables globales
