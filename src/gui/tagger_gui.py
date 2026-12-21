@@ -15,6 +15,7 @@ Exécution :
 import sys
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -1194,6 +1195,15 @@ class MainWindow(QMainWindow):
             )
 
     # ── Panneau gauche ────────────────────────────────────────────────
+    @staticmethod
+    def _make_bold_label(text: str) -> QLabel:
+        """Libellé de champ en gras (police par défaut conservée) : champs obligatoires."""
+        lbl = QLabel(text)
+        font = lbl.font()
+        font.setBold(True)
+        lbl.setFont(font)
+        return lbl
+
     def _build_left_panel(self) -> QWidget:
         panel = QWidget()
         panel.setMinimumWidth(380)
@@ -1207,8 +1217,8 @@ class MainWindow(QMainWindow):
 
         # Barcode
         self.inp_barcode = QLineEdit()
-        self.inp_barcode.setPlaceholderText("ex : 081227819781")
-        form.addRow("Code-Barre * :", self.inp_barcode)
+        self.inp_barcode.setPlaceholderText("Obligatoire ex : 081227819781")
+        form.addRow(self._make_bold_label("Code-Barre * :"), self.inp_barcode)
 
         # Dossier audio + bouton Browse
         folder_w = QWidget()
@@ -1236,7 +1246,7 @@ class MainWindow(QMainWindow):
         folder_h.addWidget(self.inp_folder)
         folder_h.addWidget(btn_browse)
         folder_h.addWidget(self.btn_quality)
-        form.addRow("Dossier audio * :", folder_w)
+        form.addRow(self._make_bold_label("Dossier audio * :"), folder_w)
 
         # V2.6.1  Type d'album detecte par tagger.py (NORMAL / MULTI / COMPILATION)
         self.lbl_album_type = QLabel("(non détecté)")
@@ -1552,6 +1562,66 @@ class MainWindow(QMainWindow):
             args.extend(["-a", a])
         return args
 
+    # ── Dossier de sauvegarde MP3_SAVE (V2.9.1) ───────────────────────
+    def _mp3_save_path(self) -> str:
+        """Chemin de MP3_SAVE : à côté du « Dossier audio » (même règle que tagger.py)."""
+        folder = self.inp_folder.text().strip()
+        if not folder:
+            return ""
+        return os.path.join(str(Path(folder).parent), "MP3_SAVE")
+
+    def _confirm_remove_mp3_save(self) -> bool:
+        """Si MP3_SAVE existe, demande s'il faut le supprimer avant le tagging.
+
+        Retourne True si on peut continuer (pas de MP3_SAVE, ou supprimé après OUI),
+        False si l'exécution doit s'arrêter (NON, ou suppression impossible).
+        """
+        save_path = self._mp3_save_path()
+        if not save_path or not os.path.lexists(save_path):
+            return True
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Dossier MP3_SAVE détecté")
+        box.setText("Dossier MP3_SAVE a été détecté")
+        box.setInformativeText(
+            "Voulez vous le supprimer avant la modification des tags MP3 ?\n\n"
+            f"{save_path}"
+        )
+        btn_yes = box.addButton("Oui", QMessageBox.ButtonRole.YesRole)
+        btn_no = box.addButton("Non", QMessageBox.ButtonRole.NoRole)
+        box.setDefaultButton(btn_no)  # choix prudent par défaut
+        box.setEscapeButton(btn_no)
+        box.exec()
+
+        if box.clickedButton() is not btn_yes:
+            self._append_log(
+                "<b style='color:#fb8c00'>Exécution annulée : le dossier MP3_SAVE "
+                "est conservé. Faites vos modifications à la main puis relancez "
+                "le tagging.</b>"
+            )
+            return False
+
+        try:
+            if os.path.isdir(save_path) and not os.path.islink(save_path):
+                shutil.rmtree(save_path)
+            else:
+                os.remove(save_path)
+        except OSError as exc:
+            esc = str(exc).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self._append_log(
+                f"<b style='color:#e53935'>✗ Suppression de MP3_SAVE impossible : {esc}</b>"
+            )
+            QMessageBox.warning(
+                self, "Suppression impossible", f"Impossible de supprimer :\n{save_path}\n\n{exc}"
+            )
+            return False
+
+        self._append_log(
+            f"<b style='color:#4CAF50'>✓ Dossier MP3_SAVE supprimé : {save_path}</b>"
+        )
+        return True
+
     # ── Exécution ─────────────────────────────────────────────────────
     def _run_tagger(self):
         args = self._build_args()
@@ -1588,6 +1658,12 @@ class MainWindow(QMainWindow):
         #         fichier libéré (sous Windows, un fichier en lecture est verrouillé).
         #         Le lecteur reste affiché.
         self.player_bar.release()
+
+        # V2.9.1  Dossier MP3_SAVE déjà présent : tagger.py s'arrêterait (sécurité).
+        #         Le GUI propose de le supprimer ; NON = on s'arrête (modifs à la main).
+        #         Le mode ligne de commande (tagger.py) n'est pas modifié.
+        if not self._confirm_remove_mp3_save():
+            return
 
         self.btn_run.setEnabled(False)
         self._tagger_album_type = None  # V2.6.0
