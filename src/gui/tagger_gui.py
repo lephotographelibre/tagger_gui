@@ -1195,6 +1195,15 @@ class MainWindow(QMainWindow):
             )
 
     # ── Panneau gauche ────────────────────────────────────────────────
+    @staticmethod
+    def _make_bold_label(text: str) -> QLabel:
+        """Libellé de champ en gras (police par défaut conservée) : champs obligatoires."""
+        lbl = QLabel(text)
+        font = lbl.font()
+        font.setBold(True)
+        lbl.setFont(font)
+        return lbl
+
     def _build_left_panel(self) -> QWidget:
         panel = QWidget()
         panel.setMinimumWidth(380)
@@ -1208,8 +1217,8 @@ class MainWindow(QMainWindow):
 
         # Barcode
         self.inp_barcode = QLineEdit()
-        self.inp_barcode.setPlaceholderText("ex : 081227819781")
-        form.addRow("Code-Barre * :", self.inp_barcode)
+        self.inp_barcode.setPlaceholderText("Obligatoire ex : 081227819781")
+        form.addRow(self._make_bold_label("Code-Barre * :"), self.inp_barcode)
 
         # Dossier audio + bouton Browse
         folder_w = QWidget()
@@ -1237,7 +1246,7 @@ class MainWindow(QMainWindow):
         folder_h.addWidget(self.inp_folder)
         folder_h.addWidget(btn_browse)
         folder_h.addWidget(self.btn_quality)
-        form.addRow("Dossier audio * :", folder_w)
+        form.addRow(self._make_bold_label("Dossier audio * :"), folder_w)
 
         # V2.6.1  Type d'album detecte par tagger.py (NORMAL / MULTI / COMPILATION)
         self.lbl_album_type = QLabel("(non détecté)")
