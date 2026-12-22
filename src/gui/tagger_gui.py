@@ -60,12 +60,17 @@ from PyQt6.QtCore import (
     QRect,
     QSettings,
     QUrl,
+    QBuffer,
+    QByteArray,
+    QIODevice,
 )
 from PyQt6.QtGui import (
     QColor,
     QIcon,
     QPixmap,
+    QImage,
     QPainter,
+    QPen,
     QFont,
     QKeySequence,
     QShortcut,
@@ -75,7 +80,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer
 
 from mutagen.easyid3 import EasyID3
-from mutagen.id3 import ID3
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 from mutagen.mp3 import MP3
 
 # V2.6.0  Type d'album (variable globale, utilisable par les traitements futurs du GUI).
@@ -253,6 +258,73 @@ class _WaitDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
+# Pochette choisie dans « Images album » et intégrée aux MP3
+# ---------------------------------------------------------------------------
+_COVER_MAX_SIDE = 1024  # au-delà, l'image est réduite avant d'être intégrée
+# Ligne de log de tagger.py donnant le dossier « Artiste -- Album » créé
+_FINAL_FOLDER_RE = re.compile(r"Sauvegarde finale dans\s+(.+?)\s*$")
+
+
+def _prepare_cover(image_path: str) -> tuple[bytes, str, QSize, QSize]:
+    """Retourne (données, type MIME, taille d'origine, taille intégrée).
+
+    Une image JPEG ou PNG d'au plus 1024 px de côté est reprise telle quelle ;
+    sinon elle est réduite (proportions conservées) et / ou convertie en JPEG.
+    L'image du dossier n'est pas modifiée. Lève OSError ou ValueError.
+    """
+    with open(image_path, "rb") as fh:
+        data = fh.read()
+    image = QImage.fromData(data)
+    if image.isNull():
+        raise ValueError("image illisible")
+    original = image.size()
+    mime = None
+    if data.startswith(b"\xff\xd8"):
+        mime = "image/jpeg"
+    elif data.startswith(b"\x89PNG"):
+        mime = "image/png"
+    too_big = max(original.width(), original.height()) > _COVER_MAX_SIDE
+    if mime and not too_big:
+        return data, mime, original, original
+
+    if too_big:
+        image = image.scaled(
+            _COVER_MAX_SIDE,
+            _COVER_MAX_SIDE,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    out = QByteArray()
+    buffer = QBuffer(out)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not image.convertToFormat(QImage.Format.Format_RGB888).save(buffer, "JPEG", 90):
+        raise ValueError("conversion en JPEG impossible")
+    buffer.close()
+    return bytes(out), "image/jpeg", original, image.size()
+
+
+def _embed_cover(mp3_path: str, data: bytes, mime: str):
+    """Supprime toutes les images intégrées au MP3 et ajoute la nouvelle pochette."""
+    try:
+        tags = ID3(mp3_path)
+    except ID3NoHeaderError:
+        tags = ID3()
+    tags.delall("APIC")
+    tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
+    tags.save(mp3_path, v2_version=4)  # même version que tagger.py
+
+
+def _list_mp3(folder: str) -> list[str]:
+    """MP3 du dossier, sous-dossiers inclus."""
+    return sorted(
+        os.path.join(root, name)
+        for root, _, files in os.walk(folder)
+        for name in files
+        if name.lower().endswith(".mp3")
+    )
+
+
+# ---------------------------------------------------------------------------
 # V2.8.1  Miniatures des images album, redimensionnées avec le panneau
 # ---------------------------------------------------------------------------
 _THUMB_MIN = 100  # en dessous de cette taille de case, on passe au défilement
@@ -266,6 +338,7 @@ class _Thumbnail(QWidget):
     """Miniature cliquable : le cadre épouse l'image, émet clicked(chemin)."""
 
     clicked = pyqtSignal(str)
+    cover_requested = pyqtSignal(str)  # « Choisir cette image comme pochette »
 
     def __init__(self, image_path: str, pixmap: QPixmap, parent: QWidget | None = None):
         super().__init__(parent)
@@ -278,6 +351,7 @@ class _Thumbnail(QWidget):
             )
         self._pixmap = pixmap
         self._cache = QPixmap()  # image à la taille affichée
+        self._selected = False
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)  # redessin au survol
 
     def fitted_size(self, cell: QSize) -> QSize:
@@ -304,8 +378,24 @@ class _Thumbnail(QWidget):
             )
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor("#2196F3" if self.underMouse() else "#cccccc"))
+        active = self._selected or self.underMouse()
+        painter.fillRect(self.rect(), QColor("#2196F3" if active else "#cccccc"))
         painter.drawPixmap(target, self._cache)
+        if self._selected:  # cadre épais sur l'image désignée par le clic droit
+            painter.setPen(QPen(QColor("#2196F3"), 6))
+            painter.drawRect(self.rect().adjusted(3, 3, -3, -3))
+
+    def contextMenuEvent(self, ev):
+        self._selected = True
+        self.update()
+        menu = QMenu(self)
+        action = menu.addAction("Choisir cette image comme pochette")
+        chosen = menu.exec(ev.globalPos())
+        self._selected = False
+        self.update()
+        menu.deleteLater()
+        if chosen is action:
+            self.cover_requested.emit(self._image_path)
 
     # V2.6.6  Fix Issue #9 : l'appui ET le relâchement sont traités par la miniature
     def mousePressEvent(self, ev):
@@ -1149,6 +1239,8 @@ class MainWindow(QMainWindow):
         self._tagger_album_dominant: str | None = None  # V2.6.1
         # Dossier actuellement affiché (détecte le choix d'un nouveau dossier)
         self._shown_folder: str = ""
+        # Dossier « Artiste -- Album » créé par la dernière exécution du tagger
+        self._final_folder: str = ""
 
         # tagger.py est dans src/ ; ce fichier est dans src/gui/
         self._script_path = os.path.normpath(
@@ -1724,6 +1816,7 @@ class MainWindow(QMainWindow):
         self.btn_run.setEnabled(False)
         self._tagger_album_type = None  # V2.6.0
         self._tagger_album_dominant = None  # V2.6.1
+        self._final_folder = ""
         self._clear_log()
         self._append_log("<b style='color:#2196F3'>▶ Démarrage du tagger…</b>")
 
@@ -1743,6 +1836,8 @@ class MainWindow(QMainWindow):
             self._tagger_album_type = m.group(1)
             # la ligne de correction Discogs n'a pas de detail entre parentheses
             self._tagger_album_reason = m.group(2) or "Discogs indique Various"
+        if mf := _FINAL_FOLDER_RE.search(line):
+            self._final_folder = mf.group(1)
         # V2.6.1  Artiste dominant detecte par tagger.py (derniere valeur emise)
         md = _ALBUM_DOMINANT_RE.search(line)
         if md:
@@ -1859,6 +1954,7 @@ class MainWindow(QMainWindow):
         if self._current_folder_key() == self._shown_folder:
             return
 
+        self._final_folder = ""
         # Efface le type d'album du dossier précédent (recalculé par _refresh_table)
         self._set_album_type_display(None)
         # V2.8.0  La piste jouée appartient au dossier précédent : lecture arrêtée
@@ -2084,10 +2180,107 @@ class MainWindow(QMainWindow):
                 continue
             self._image_paths.append(full_path)
             thumb = _Thumbnail(full_path, pix)
-            thumb.setToolTip(f"{name}\n(cliquez pour ouvrir)")
+            thumb.setToolTip(f"{name}\n(clic : ouvrir – clic droit : choisir comme pochette)")
+            thumb.cover_requested.connect(self._apply_cover)
             thumb.clicked.connect(self._open_image_viewer)
             self._thumbnails.add(thumb)
         self._thumbnails.refresh()
+
+    # ── Pochette des MP3 ──────────────────────────────────────────────
+    def _find_final_folder(self, folder: str, files: list[str]) -> str:
+        """Copie « Artiste -- Album » créée par tagger.py à côté du dossier audio ("" sinon).
+
+        Lue dans le log de la dernière exécution, sinon déduite des tags.
+        """
+        candidate = self._final_folder
+        if not candidate and files:
+            try:
+                tags = EasyID3(files[0])
+                name = " -- ".join(
+                    tags[key][0].replace("/", "-") for key in ("albumartist", "album")
+                )
+                candidate = os.path.join(str(Path(folder).parent), name)
+            except Exception:
+                return ""
+        if (
+            candidate
+            and os.path.isdir(candidate)
+            and not os.path.samefile(candidate, folder)
+        ):
+            return candidate
+        return ""
+
+    def _apply_cover(self, image_path: str):
+        """Remplace la pochette intégrée de tous les MP3 par l'image choisie."""
+        def esc(value) -> str:
+            return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+        def fail(message: str):
+            self._append_log(f"<b style='color:#e53935'>✗ Pochette : {esc(message)}</b>")
+
+        if any(w is not None and w.isRunning() for w in (self._worker, self._quality_worker)):
+            fail("attendez la fin du traitement en cours.")
+            return
+        folder = self.inp_folder.text().strip()
+        files = _list_mp3(folder) if os.path.isdir(folder) else []
+        if not files:
+            fail("aucun fichier MP3 dans le dossier audio.")
+            return
+        try:
+            data, mime, original, size = _prepare_cover(image_path)
+        except (OSError, ValueError) as exc:
+            fail(f"{os.path.basename(image_path)} : {exc}")
+            return
+
+        # Confirmation : les pochettes actuelles sont définitivement remplacées
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Remplacer la pochette")
+        box.setText(
+            f"Remplacer la pochette des {len(files)} morceaux par "
+            f"« {os.path.basename(image_path)} » ?"
+        )
+        box.setInformativeText(folder)
+        final = self._find_final_folder(folder, files)
+        chk = None
+        if final:
+            chk = QCheckBox(f"Appliquer aussi au dossier « {os.path.basename(final)} »")
+            chk.setChecked(True)
+            box.setCheckBox(chk)
+        btn_yes = box.addButton("Oui", QMessageBox.ButtonRole.YesRole)
+        btn_no = box.addButton("Non", QMessageBox.ButtonRole.NoRole)
+        box.setDefaultButton(btn_yes)
+        box.setEscapeButton(btn_no)
+        box.exec()
+        if box.clickedButton() is not btn_yes:
+            return
+
+        if size != original:
+            self._append_log(
+                f"<b style='color:#fb8c00'>⚠ Image réduite de "
+                f"{original.width()}×{original.height()} à {size.width()}×{size.height()} px "
+                f"avant intégration.</b>"
+            )
+        targets = [folder] + ([final] if chk is not None and chk.isChecked() else [])
+        self.player_bar.release()  # sous Windows, un fichier en lecture est verrouillé
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for target in targets:
+                mp3s = _list_mp3(target)
+                done = 0
+                for mp3 in mp3s:
+                    try:
+                        _embed_cover(mp3, data, mime)
+                        done += 1
+                    except Exception as exc:
+                        fail(f"{os.path.basename(mp3)} : {exc}")
+                color = "#4CAF50" if done == len(mp3s) else "#e53935"
+                self._append_log(
+                    f"<b style='color:{color}'>♫ Pochette « {esc(os.path.basename(image_path))} » "
+                    f"appliquée à {done}/{len(mp3s)} morceau(x) : {esc(target)}</b>"
+                )
+        finally:
+            QApplication.restoreOverrideCursor()
 
     # ── Visionneuse image ─────────────────────────────────────────────
     def _open_image_viewer(self, image_path: str):
