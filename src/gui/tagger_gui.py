@@ -154,7 +154,8 @@ _GENRES: list[str] = [
 
 # Style des petits boutons verts (« Q » et loupe)
 _GREEN_BUTTON_STYLE = (
-    "QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }"
+    "QPushButton { background-color: #4CAF50; color: white; font-weight: bold;"
+    " border: 1px solid #2E7D32; border-radius: 4px; }"
     "QPushButton:hover { background-color: #43A047; }"
     "QPushButton:pressed { background-color: #388E3C; }"
 )
@@ -1374,6 +1375,8 @@ class MainWindow(QMainWindow):
         self.btn_barcode.setToolTip("Rechercher le code-barre sur Discogs")
         self.btn_barcode.clicked.connect(self._open_barcode_search)
         barcode_h.addWidget(self.btn_barcode)
+        # Même hauteur que le champ, quelle que soit la police ou la mise à l'échelle
+        self.btn_barcode.setFixedHeight(self.inp_barcode.sizeHint().height())
         form.addRow(self._make_bold_label("Code-Barre * :"), barcode_w)
 
         # Dossier audio + bouton Browse
@@ -1398,6 +1401,9 @@ class MainWindow(QMainWindow):
         folder_h.addWidget(self.inp_folder)
         folder_h.addWidget(btn_browse)
         folder_h.addWidget(self.btn_quality)
+        # « … » et « Q » : même hauteur que le champ, comme la loupe
+        for button in (btn_browse, self.btn_quality):
+            button.setFixedHeight(self.inp_folder.sizeHint().height())
         form.addRow(self._make_bold_label("Dossier audio * :"), folder_w)
 
         # V2.6.1  Type d'album detecte par tagger.py (NORMAL / MULTI / COMPILATION)
