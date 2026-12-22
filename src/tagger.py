@@ -113,7 +113,8 @@ options:
     V2.9.0  Fix Issue #39 Amélioration Analyse Qualité - Analyse multi-segments + ratio HF + score global
     V2.9.1  MAJ README et README FR + Screenshots
     V2.9.2  Fix Issue #42 MP3_SAVE Removal Popup  
-    V2.9.3  Fix Issue #40  Add MP3 Quality Analysis to GUI 
+    V2.9.3  Fix Issue #40 Add MP3 Quality Analysis to GUI 
+    V2.9.4  Fix Issue #31 Switch Cover sub_menu
 
     """
 
@@ -155,7 +156,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.9.3"
+VERSION = "V2.9.4"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
