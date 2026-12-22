@@ -11,6 +11,7 @@ import re
 import requests
 
 SEARCH_URL = "https://api.discogs.com/database/search"
+RELEASE_URL = "https://api.discogs.com/releases/{}"
 USER_AGENT = "JMClientRESTCli/1.0"
 PER_PAGE = 100
 MAX_PAGES = 5  # soit 500 éditions : au-delà, la recherche est trop vague
@@ -18,6 +19,14 @@ MAX_PAGES = 5  # soit 500 éditions : au-delà, la recherche est trop vague
 
 class BarcodeSearchError(Exception):
     """Erreur de recherche, avec un message destiné à l'utilisateur."""
+
+
+class LimiteAtteinte(BarcodeSearchError):
+    """HTTP 429 : trop de requêtes en une minute."""
+
+
+class AccesImpossible(BarcodeSearchError):
+    """Token refusé ou réseau coupé : inutile d'enchaîner d'autres requêtes."""
 
 
 def normaliser_barcode(brut: str) -> str:
@@ -36,14 +45,14 @@ def normaliser_barcode(brut: str) -> str:
     return code if total % 10 == 0 else ""
 
 
-def _appeler_api(params: dict, token: str) -> dict:
+def _appeler_api(url: str, params: dict, token: str) -> dict:
     headers = {"User-Agent": USER_AGENT, "Authorization": f"Discogs token={token}"}
     try:
-        reponse = requests.get(SEARCH_URL, params=params, headers=headers, timeout=(10, 30))
+        reponse = requests.get(url, params=params, headers=headers, timeout=(10, 30))
     except requests.exceptions.Timeout as exc:
-        raise BarcodeSearchError("Discogs ne répond pas (délai dépassé).") from exc
+        raise AccesImpossible("Discogs ne répond pas (délai dépassé).") from exc
     except requests.exceptions.ConnectionError as exc:
-        raise BarcodeSearchError(
+        raise AccesImpossible(
             "Connexion à Discogs impossible : vérifiez votre accès internet."
         ) from exc
     except requests.exceptions.RequestException as exc:
@@ -53,9 +62,9 @@ def _appeler_api(params: dict, token: str) -> dict:
 
     code = reponse.status_code
     if code in (401, 403):
-        raise BarcodeSearchError(f"Token Discogs refusé (HTTP {code}).")
+        raise AccesImpossible(f"Token Discogs refusé (HTTP {code}).")
     if code == 429:
-        raise BarcodeSearchError(
+        raise LimiteAtteinte(
             "Limite de requêtes Discogs atteinte : réessayez dans une minute."
         )
     if code != 200:
@@ -92,7 +101,7 @@ def chercher_barcodes(
 
     groupes: dict[str, dict[str, dict]] = {}  # EAN-13 -> {release_id: ligne}
     while True:
-        donnees = _appeler_api(params, token)
+        donnees = _appeler_api(SEARCH_URL, params, token)
         for edition in donnees.get("results") or []:
             release_id = str(edition.get("id") or "")
             if not release_id:
@@ -123,3 +132,15 @@ def chercher_barcodes(
 
     lignes = [ligne for groupe in groupes.values() for ligne in groupe.values()]
     return lignes, pages > MAX_PAGES
+
+
+def compter_pistes(release_id: str, token: str) -> int:
+    """Nombre de pistes d'une release (tous disques), compté comme dans tagger.py."""
+    donnees = _appeler_api(RELEASE_URL.format(release_id), {}, token)
+    total = 0
+    for item in donnees.get("tracklist") or []:
+        if item.get("type_") == "track":
+            total += 1
+        elif item.get("type_") == "index":  # les sous-pistes, pas leur titre
+            total += len(item.get("sub_tracks") or [])
+    return total
