@@ -152,6 +152,32 @@ _GENRES: list[str] = [
 ]
 
 
+# Style des petits boutons verts (« Q » et loupe)
+_GREEN_BUTTON_STYLE = (
+    "QPushButton { background-color: #4CAF50; color: white; font-weight: bold;"
+    " border: 1px solid #2E7D32; border-radius: 4px; }"
+    "QPushButton:hover { background-color: #43A047; }"
+    "QPushButton:pressed { background-color: #388E3C; }"
+)
+
+
+# ---------------------------------------------------------------------------
+# Icône loupe blanche (dessinée : l'émoji 🔍 s'affiche en couleurs)
+# ---------------------------------------------------------------------------
+def _magnifier_icon() -> QIcon:
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor("#ffffff"), 8)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    painter.drawEllipse(8, 8, 34, 34)
+    painter.drawLine(39, 39, 55, 55)
+    painter.end()
+    return QIcon(pix)
+
+
 # ---------------------------------------------------------------------------
 # Token Discogs depuis l'environnement
 # ---------------------------------------------------------------------------
@@ -1334,11 +1360,6 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
-        # Barcode
-        self.inp_barcode = QLineEdit()
-        self.inp_barcode.setPlaceholderText("Obligatoire ex : 081227819781")
-        form.addRow(self._make_bold_label("Code-Barre * :"), self.inp_barcode)
-
         # Dossier audio + bouton Browse
         folder_w = QWidget()
         folder_h = QHBoxLayout(folder_w)
@@ -1350,11 +1371,7 @@ class MainWindow(QMainWindow):
         # Bouton Qualité (fond vert, "Q" blanc, même taille que le bouton "…")
         self.btn_quality = QPushButton("Q")
         self.btn_quality.setFixedWidth(36)
-        self.btn_quality.setStyleSheet(
-            "QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }"
-            "QPushButton:hover { background-color: #43A047; }"
-            "QPushButton:pressed { background-color: #388E3C; }"
-        )
+        self.btn_quality.setStyleSheet(_GREEN_BUTTON_STYLE)
         self.btn_quality.setToolTip("Vérifier la qualité des fichiers MP3")
         self.btn_quality.clicked.connect(self._check_quality)
         # V2.6.0  Nouveau dossier : la valeur detectee par tagger.py n'est plus valable
@@ -1365,7 +1382,29 @@ class MainWindow(QMainWindow):
         folder_h.addWidget(self.inp_folder)
         folder_h.addWidget(btn_browse)
         folder_h.addWidget(self.btn_quality)
+        # « … » et « Q » : même hauteur que le champ, comme la loupe
+        for button in (btn_browse, self.btn_quality):
+            button.setFixedHeight(self.inp_folder.sizeHint().height())
         form.addRow(self._make_bold_label("Dossier audio * :"), folder_w)
+
+        # Barcode
+        self.inp_barcode = QLineEdit()
+        self.inp_barcode.setPlaceholderText("Obligatoire ex : 081227819781")
+        barcode_w = QWidget()
+        barcode_h = QHBoxLayout(barcode_w)
+        barcode_h.setContentsMargins(0, 0, 0, 0)
+        barcode_h.addWidget(self.inp_barcode)
+        # Bouton loupe : même taille et même couleur que le bouton « Q »
+        self.btn_barcode = QPushButton()
+        self.btn_barcode.setIcon(_magnifier_icon())
+        self.btn_barcode.setFixedWidth(36)
+        self.btn_barcode.setStyleSheet(_GREEN_BUTTON_STYLE)
+        self.btn_barcode.setToolTip("Rechercher le code-barre sur Discogs")
+        self.btn_barcode.clicked.connect(self._open_barcode_search)
+        barcode_h.addWidget(self.btn_barcode)
+        # Même hauteur que le champ, quelle que soit la police ou la mise à l'échelle
+        self.btn_barcode.setFixedHeight(self.inp_barcode.sizeHint().height())
+        form.addRow(self._make_bold_label("Code-Barre * :"), barcode_w)
 
         # V2.6.1  Type d'album detecte par tagger.py (NORMAL / MULTI / COMPILATION)
         self.lbl_album_type = QLabel("(non détecté)")
@@ -1550,6 +1589,48 @@ class MainWindow(QMainWindow):
             self.inp_folder.setText(path)
             # V2.6.1  setText() n'emet pas editingFinished : detection explicite
             self._on_folder_changed()
+
+    # ── Recherche du code-barre ───────────────────────────────────────
+    def _open_barcode_search(self):
+        """Loupe : ouvre la fenêtre « Recherche Code-Barre »."""
+        token = self.inp_token.text().strip() or _token_from_env()
+        if not token:
+            token, ok = QInputDialog.getText(
+                self,
+                "Token Discogs",
+                "Saisissez votre token Discogs :\n"
+                "(https://www.discogs.com/settings/developers)",
+                QLineEdit.EchoMode.Password,
+            )
+            token = token.strip()
+            if not ok or not token:
+                self._append_log(
+                    "<b style='color:red'>Recherche Code-Barre : le token Discogs "
+                    "est obligatoire.</b>"
+                )
+                return
+            self.inp_token.setText(token)
+        try:
+            from barcode_windows import BarcodeSearchDialog
+
+            dialog = BarcodeSearchDialog(
+                self.inp_folder.text(), token, self._append_log, self
+            )
+        except Exception as exc:
+            esc = str(exc).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self._append_log(f"<b style='color:#e53935'>✗ Recherche Code-Barre : {esc}</b>")
+            return
+        dialog.chosen.connect(self._on_barcode_chosen)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _on_barcode_chosen(self, barcode: str, release_id: str):
+        self.inp_barcode.setText(barcode)
+        self.inp_release.setText(release_id)
+        self._append_log(
+            f"<b style='color:#4CAF50'>✓ Code-barre {barcode} sélectionné "
+            f"(Release ID {release_id}).</b>"
+        )
 
     def _on_refresh_clicked(self):
         """Bouton « Rafraîchir tableau » : vide le Log puis rafraîchit le tableau et les images.
