@@ -1360,25 +1360,6 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
-        # Barcode
-        self.inp_barcode = QLineEdit()
-        self.inp_barcode.setPlaceholderText("Obligatoire ex : 081227819781")
-        barcode_w = QWidget()
-        barcode_h = QHBoxLayout(barcode_w)
-        barcode_h.setContentsMargins(0, 0, 0, 0)
-        barcode_h.addWidget(self.inp_barcode)
-        # Bouton loupe : même taille et même couleur que le bouton « Q »
-        self.btn_barcode = QPushButton()
-        self.btn_barcode.setIcon(_magnifier_icon())
-        self.btn_barcode.setFixedWidth(36)
-        self.btn_barcode.setStyleSheet(_GREEN_BUTTON_STYLE)
-        self.btn_barcode.setToolTip("Rechercher le code-barre sur Discogs")
-        self.btn_barcode.clicked.connect(self._open_barcode_search)
-        barcode_h.addWidget(self.btn_barcode)
-        # Même hauteur que le champ, quelle que soit la police ou la mise à l'échelle
-        self.btn_barcode.setFixedHeight(self.inp_barcode.sizeHint().height())
-        form.addRow(self._make_bold_label("Code-Barre * :"), barcode_w)
-
         # Dossier audio + bouton Browse
         folder_w = QWidget()
         folder_h = QHBoxLayout(folder_w)
@@ -1405,6 +1386,25 @@ class MainWindow(QMainWindow):
         for button in (btn_browse, self.btn_quality):
             button.setFixedHeight(self.inp_folder.sizeHint().height())
         form.addRow(self._make_bold_label("Dossier audio * :"), folder_w)
+
+        # Barcode
+        self.inp_barcode = QLineEdit()
+        self.inp_barcode.setPlaceholderText("Obligatoire ex : 081227819781")
+        barcode_w = QWidget()
+        barcode_h = QHBoxLayout(barcode_w)
+        barcode_h.setContentsMargins(0, 0, 0, 0)
+        barcode_h.addWidget(self.inp_barcode)
+        # Bouton loupe : même taille et même couleur que le bouton « Q »
+        self.btn_barcode = QPushButton()
+        self.btn_barcode.setIcon(_magnifier_icon())
+        self.btn_barcode.setFixedWidth(36)
+        self.btn_barcode.setStyleSheet(_GREEN_BUTTON_STYLE)
+        self.btn_barcode.setToolTip("Rechercher le code-barre sur Discogs")
+        self.btn_barcode.clicked.connect(self._open_barcode_search)
+        barcode_h.addWidget(self.btn_barcode)
+        # Même hauteur que le champ, quelle que soit la police ou la mise à l'échelle
+        self.btn_barcode.setFixedHeight(self.inp_barcode.sizeHint().height())
+        form.addRow(self._make_bold_label("Code-Barre * :"), barcode_w)
 
         # V2.6.1  Type d'album detecte par tagger.py (NORMAL / MULTI / COMPILATION)
         self.lbl_album_type = QLabel("(non détecté)")
