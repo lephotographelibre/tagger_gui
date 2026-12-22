@@ -35,6 +35,7 @@ la branche 'develop' est paramétrée pour suivre 'origin/develop'.
 ## Creating a feature branch
 
 ```bash
+$*$ git log
 $ git switch develop
 $ git pull
 $ ********** Ne pas oublier develop ***************
