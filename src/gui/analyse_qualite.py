@@ -9,6 +9,7 @@ Améliorations Fix Issue #39 : Analyse multi-segments + ratio HF + score global
   - Pas de rapport CSV
   - Spectrogrammes uniquement pour les pistes douteuses
   - Tout affichage passe par la fonction log()
+  - Données structurées transmises à on_report() pour la fenêtre « Analyse Qualité »
 
 Utilisation :
     python analyse_qualite.py "/chemin/vers/dossier"
@@ -18,6 +19,7 @@ import io
 import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -160,6 +162,7 @@ def get_basic_info(filepath: Path) -> dict:
         "segments_ok": 0,
         "alerte": "",
         "douteux": False,
+        "raison": "",
         "spectrum_error": None,
         "error": None,
     }
@@ -178,6 +181,63 @@ def get_basic_info(filepath: Path) -> dict:
     except Exception as e:
         info["error"] = str(e)
     return info
+
+
+def read_album_info(files: list[Path]) -> dict:
+    """Identification de l'album d'après les tags : titre, artiste, année, pochette.
+
+    Pochette : image intégrée (face avant de préférence), sinon image du dossier
+    (cover, folder, front ou album_image_1). Les valeurs absentes restent vides.
+    """
+    from mutagen.id3 import ID3
+
+    titres, artistes_album, artistes, annees = [], [], [], []
+    pochette = None
+
+    def add(values: list, tags, frame_id: str, length: int | None = None):
+        frame = tags.get(frame_id)
+        value = str(frame.text[0]).strip()[:length] if frame and frame.text else ""
+        if value and value not in values:
+            values.append(value)
+
+    for filepath in files:
+        try:
+            tags = ID3(filepath)
+        except Exception:
+            continue  # fichier sans tags ou illisible
+        add(titres, tags, "TALB")
+        add(artistes_album, tags, "TPE2")
+        add(artistes, tags, "TPE1")
+        add(annees, tags, "TDRC", 4)
+        covers = tags.getall("APIC")
+        if pochette is None and covers:
+            front = next((c for c in covers if int(c.type) == 3), covers[0])
+            pochette = bytes(front.data)
+
+    if pochette is None and files:
+        folder = files[0].parent
+        for name in ("cover", "folder", "front", "album_image_1"):
+            found = next(
+                (
+                    p for p in sorted(folder.iterdir())
+                    if p.stem.lower() == name and p.suffix.lower() in (".jpg", ".jpeg", ".png")
+                ),
+                None,
+            )
+            if found:
+                try:
+                    pochette = found.read_bytes()
+                    break
+                except OSError:
+                    pass
+
+    noms = artistes_album or artistes
+    return {
+        "titre": " / ".join(titres),
+        "artiste": noms[0] if len(noms) == 1 else "Divers artistes" if noms else "",
+        "annee": " / ".join(sorted(annees)),
+        "pochette": pochette,
+    }
 
 
 def analyze_cutoff(filepath: Path, drop_db: float = DROP_DB_DEFAULT) -> dict:
@@ -351,15 +411,19 @@ def analyze_one(filepath: Path, drop_db: float = DROP_DB_DEFAULT) -> dict:
     # --- Règles de suspicion ---
     if bitrate >= 320 and cutoff_cmp < 19500:
         info["alerte"] = "⚠️ FORT SUSPECT (320 kbps avec cutoff bas)"
+        info["raison"] = f"Débit annoncé de {bitrate} kbps, mais le son est coupé à {cutoff} Hz alors qu'au moins 19500 Hz sont attendus. Le fichier vient probablement d'une source de débit inférieur réencodée."
         info["douteux"] = True
     elif bitrate >= 256 and cutoff_cmp < 18500:
         info["alerte"] = "⚠️ Suspect (haut bitrate + cutoff trop bas)"
+        info["raison"] = f"Débit annoncé de {bitrate} kbps, mais le son est coupé à {cutoff} Hz alors qu'au moins 18500 Hz sont attendus."
         info["douteux"] = True
     elif bitrate >= 192 and cutoff_cmp < 17000:
         info["alerte"] = "⚠️ Qualité inférieure au bitrate annoncé"
+        info["raison"] = f"Débit annoncé de {bitrate} kbps, mais le son est coupé à {cutoff} Hz alors qu'au moins 17000 Hz sont attendus."
         info["douteux"] = True
     elif hf_ratio is not None and hf_ratio < 0.025 and bitrate >= 192:
         info["alerte"] = "⚠️ Énergie HF anormalement faible"
+        info["raison"] = f"Ratio haute fréquence de {hf_ratio:.4f}, inférieur au seuil de 0.025, pour un débit annoncé de {bitrate} kbps : les aigus sont presque absents."
         info["douteux"] = True
     elif 0 < bitrate < LOW_BITRATE_KBPS:
         info["alerte"] = f"ℹ️ Débit faible (< {LOW_BITRATE_KBPS} kbps)"
@@ -390,9 +454,14 @@ def analyser_dossier(
     log: Callable[[str], None] = print,
     seuil_chute: float = DROP_DB_DEFAULT,
     jobs: int = 4,
+    on_report: Callable[[dict], None] | None = None,
 ) -> int:
     """Analyse les MP3 de `dossier` (sans les sous-dossiers) et écrit les
     résultats ligne par ligne via `log`.
+
+    Si `on_report` est fourni, il reçoit en fin d'analyse un dictionnaire :
+    {"dossier", "album": {"titre", "artiste", "annee", "pochette"}, "date", "seuil", "resultats": [dict par fichier],
+     "spectrogrammes": [{"fichier", "raison", "image", "erreur"}]}.
 
     Les lignes d'erreur commencent par « ❌ ».
     Retourne 0 si l'analyse s'est bien passée, 1 sinon.
@@ -485,6 +554,7 @@ def analyser_dossier(
     df = pd.DataFrame(results).sort_values("fichier").reset_index(drop=True)
 
     # --- Spectrogrammes : uniquement pour les pistes douteuses -----
+    spectros = []
     suspects = df[df["douteux"] == True]  # noqa: E712
 
     if len(suspects) > 0:
@@ -493,6 +563,10 @@ def analyser_dossier(
             spec_dir.mkdir(exist_ok=True)
         except OSError as e:
             log(f"❌ Impossible de créer {spec_dir} : {e}")
+            spectros = [
+                {"fichier": r["fichier"], "raison": r["raison"], "image": "", "erreur": str(e)}
+                for _, r in suspects.iterrows()
+            ]
         else:
             log(f"📊 Génération de {len(suspects)} spectrogramme(s)...")
             for _, row in suspects.iterrows():
@@ -502,8 +576,17 @@ def analyser_dossier(
                     row.get("cutoff_hz"),
                     "_suspect",
                 )
-                if res.startswith("Erreur"):
+                failed = res.startswith("Erreur")
+                if failed:
                     log(f"❌ Spectrogramme impossible pour {row['fichier']} : {res}")
+                spectros.append(
+                    {
+                        "fichier": row["fichier"],
+                        "raison": row["raison"],
+                        "image": "" if failed else res,
+                        "erreur": res if failed else "",
+                    }
+                )
             log(f"✅ Spectrogrammes sauvegardés dans : {spec_dir}")
     else:
         log("✅ Aucune piste douteuse détectée → pas de spectrogramme généré.")
@@ -568,6 +651,19 @@ def analyser_dossier(
             for champ in ("error", "spectrum_error"):
                 if isinstance(row.get(champ), str) and row[champ]:
                     log(f"   - {row['fichier']} : {row[champ]}")
+
+    if on_report is not None:
+        # `results` et non `df` : pandas remplace les valeurs None par NaN
+        on_report(
+            {
+                "dossier": str(path),
+                "album": read_album_info(files),
+                "date": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                "seuil": seuil_chute,
+                "resultats": sorted(results, key=lambda r: r["fichier"]),
+                "spectrogrammes": spectros,
+            }
+        )
 
     return 0
 
