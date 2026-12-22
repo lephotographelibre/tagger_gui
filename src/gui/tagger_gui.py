@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QLineEdit,
     QPushButton,
+    QProgressBar,
     QComboBox,
     QCheckBox,
     QTableWidget,
@@ -211,6 +212,7 @@ class _TaggerWorker(QThread):
 class _QualityWorker(QThread):
     log_line = pyqtSignal(str)  # une ligne de résultat
     done = pyqtSignal(int)  # 0 = OK, 1 = erreur
+    report = pyqtSignal(object)  # données de la fenêtre « Analyse Qualité »
 
     def __init__(self, folder: str):
         super().__init__()
@@ -221,11 +223,33 @@ class _QualityWorker(QThread):
             # Import ici : si une bibliothèque manque, l'erreur s'affiche dans le Log
             from analyse_qualite import analyser_dossier
 
-            rc = analyser_dossier(self._folder, log=self.log_line.emit)
+            rc = analyser_dossier(
+                self._folder, log=self.log_line.emit, on_report=self.report.emit
+            )
         except Exception as exc:
             self.log_line.emit(f"❌ Erreur inattendue : {exc}")
             rc = 1
         self.done.emit(rc)
+
+
+# ---------------------------------------------------------------------------
+# Fenêtre d'attente affichée pendant l'analyse qualité
+# ---------------------------------------------------------------------------
+class _WaitDialog(QDialog):
+    """Message et barre animée. Seule l'application la ferme (done)."""
+
+    def __init__(self, message: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Analyse Qualité")
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(message))
+        bar = QProgressBar()
+        bar.setRange(0, 0)  # durée inconnue : barre animée
+        layout.addWidget(bar)
+
+    def reject(self):
+        pass  # Échap et la croix sont ignorés tant que l'analyse tourne
 
 
 # ---------------------------------------------------------------------------
@@ -1113,6 +1137,9 @@ class MainWindow(QMainWindow):
         self._quality_worker: _QualityWorker | None = None
         # V2.6.4  Fenêtre Log détachée (None tant qu'elle n'est pas ouverte)
         self._log_window: _LogWindow | None = None
+        # Fenêtre « Analyse Qualité » (None tant qu'aucune analyse n'est terminée)
+        self._quality_report: QDialog | None = None
+        self._quality_wait: _WaitDialog | None = None
         # V2.6.6  Images affichées en miniatures et visionneuses ouvertes
         self._image_paths: list[str] = []
         self._image_viewers: list[_ImageViewer] = []
@@ -1464,6 +1491,11 @@ class MainWindow(QMainWindow):
         self._quality_worker = _QualityWorker(self.inp_folder.text().strip())
         self._quality_worker.log_line.connect(self._on_quality_line)
         self._quality_worker.done.connect(self._on_quality_done)
+        self._quality_worker.report.connect(self._show_quality_report)
+        self._quality_wait = _WaitDialog(
+            "Génération du rapport d'analyse qualité en cours ....", self
+        )
+        self._quality_wait.show()
         self._quality_worker.start()
 
     def _on_quality_line(self, line: str):
@@ -1480,8 +1512,32 @@ class MainWindow(QMainWindow):
         self._append_log(f"<pre style='margin:0; color:{color}'>{esc}</pre>")
 
     def _on_quality_done(self, rc: int):
+        self._close_quality_wait()  # aussi en cas d'erreur (aucun rapport)
         self.btn_quality.setEnabled(True)
         self._set_log_wrap_mode(QTextEdit.LineWrapMode.WidgetWidth)
+
+    def _show_quality_report(self, report: dict):
+        """Ouvre la fenêtre « Analyse Qualité » (remplace celle de l'analyse précédente)."""
+        try:
+            from rapport_qualite import QualityReportDialog
+
+            dialog = QualityReportDialog(report, self)
+        except Exception as exc:
+            esc = str(exc).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self._append_log(f"<b style='color:#e53935'>✗ Rapport qualité : {esc}</b>")
+            return
+        if self._quality_report is not None:
+            self._quality_report.close()
+            self._quality_report.deleteLater()
+        self._quality_report = dialog
+        dialog.show()
+        self._close_quality_wait()  # remplacée par la fenêtre du rapport
+
+    def _close_quality_wait(self):
+        if self._quality_wait is not None:
+            self._quality_wait.done(0)
+            self._quality_wait.deleteLater()
+            self._quality_wait = None
 
     def _resolve_genre(self) -> str | None:
         """Valide le genre saisi.
