@@ -116,8 +116,12 @@ options:
     V2.9.3  Fix Issue #40 Add MP3 Quality Analysis to GUI 
     V2.9.4  Fix Issue #31 Switch Cover sub_menu
     V2.9.5  Fix Issue #25 Barcode Search from DISCOGS
+    V2.9.6  Fix release Discogs sans image : pochette des MP3 sinon pochette de remplacement ;
+    V3.0.0  Fix Issue #43 Bug - Error raised if no image available on DISCOGS
+
     """
 
+import io
 import shutil
 import sys
 import os
@@ -156,7 +160,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V2.9.5"
+VERSION = "V3.0.0"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
@@ -417,6 +421,73 @@ def download_cover_art(image_url):
         logging.error(
             f"---download_cover_art() Erreur lors du telechargement de la pochette : {e}"
         )
+        return None
+
+
+# V2.9.6  Pochette de secours quand Discogs n'en fournit pas
+def _cover_mime(data: bytes) -> str:
+    return "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+
+
+def find_embedded_cover(audio_files) -> Optional[bytes]:
+    """Pochette deja integree a l'un des MP3 (face avant de preference), sinon None.
+
+    A appeler AVANT apply_tags(), qui supprime les anciens tags.
+    """
+    first = None
+    for filepath in audio_files:
+        try:
+            covers = ID3(filepath).getall("APIC")
+        except Exception:
+            continue
+        for cover in covers:
+            if not cover.data:
+                continue
+            if int(cover.type) == 3:
+                return bytes(cover.data)
+            first = first or bytes(cover.data)
+    return first
+
+
+def make_placeholder_cover(artist: str, album: str) -> Optional[bytes]:
+    """Fabrique une pochette JPEG 600x600 avec l'artiste et l'album (None si impossible)."""
+    try:
+        import textwrap
+
+        from PIL import Image, ImageDraw, ImageFont
+
+        def _font(size):
+            # DejaVu (livree avec matplotlib) affiche les accents : ä, é, œ...
+            try:
+                import matplotlib
+
+                ttf = os.path.join(matplotlib.get_data_path(), "fonts", "ttf", "DejaVuSans.ttf")
+                return ImageFont.truetype(ttf, size)
+            except (ImportError, OSError):
+                return ImageFont.load_default(size=size)
+
+        image = Image.new("RGB", (600, 600), "#263238")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((20, 20, 579, 579), outline="#90a4ae", width=3)
+        blocks = (
+            (artist, 44, "#ffffff", 180),
+            (album, 36, "#b0bec5", 340),
+            ("Pochette indisponible", 24, "#78909c", 530),
+        )
+        for text, size, color, y in blocks:
+            draw.multiline_text(
+                (300, y),
+                "\n".join(textwrap.wrap(text or "", width=int(1000 / size))[:3]),
+                font=_font(size),
+                fill=color,
+                anchor="mm",
+                align="center",
+            )
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=90)
+        return out.getvalue()
+    except Exception as e:
+        logging.warning(f"--- make_placeholder_cover() - Pochette non fabriquee : {e}")
         return None
 
 
@@ -894,7 +965,7 @@ def prepare_new_tags(
 
     genres_list = release_data.get("genres", [])
     # par defaut genre = 1er element de la liste genre
-    genre_album = genres_list[0]
+    genre_album = genres_list[0] if genres_list else ""
     for genre in genres_list:
         if genre == "Classical":
             genre_album = "Classique"
@@ -1056,7 +1127,7 @@ def apply_cover_art(filepath, cover_data):
         audio.tags.add(  # type: ignore
             APIC(
                 encoding=3,  # 3 is for utf-8
-                mime="image/jpeg",  # image/png or image/jpeg
+                mime=_cover_mime(cover_data),  # image/png or image/jpeg
                 type=3,  # 3 is for the cover (front) image
                 desc="Cover",
                 data=cover_data,
@@ -1991,8 +2062,9 @@ def main():
     # 3. Application des tags ID3 -------------------------------------------------------------------------------------
     logging.info(f"--- main() - Mise en oeuvre des modifications tagID3...")
     # Telechargement de la pochette
-    cover_url = release_data.get("images", [{}])[0].get("uri")
-    cover_data = download_cover_art(cover_url)
+    # V2.9.6  La release peut n'avoir aucune image (cle absente ou liste vide)
+    discogs_images = release_data.get("images") or []
+    cover_data = download_cover_art(discogs_images[0].get("uri") if discogs_images else None)
     # Titre de l'album
     # V2.5.6  L'artiste et l'artiste de l'album sont calcules plus haut par compute_artists()
     ALBUM_TITLE = release_data.get("title")
@@ -2001,6 +2073,32 @@ def main():
     if ALBUM_FORCE != "default" and ALBUM_FORCE.strip():
         ALBUM_TITLE = ALBUM_FORCE.strip()
         logging.info(f"--- main() - Titre d'album force : {ALBUM_TITLE}")
+
+    # V2.9.6  Pas de pochette Discogs : celle des MP3, sinon une pochette fabriquee
+    if not cover_data:
+        cover_data = find_embedded_cover(audio_files)
+        if cover_data:
+            logging.warning(
+                "--- main() - Pas de pochette Discogs : conservation de celle des MP3"
+            )
+        else:
+            cover_data = make_placeholder_cover(ALBUM_ARTIST, ALBUM_TITLE)
+            if cover_data:
+                logging.warning(
+                    "--- main() - Pas de pochette Discogs ni dans les MP3 : "
+                    "pochette de remplacement fabriquee"
+                )
+        # Sans image Discogs, on l'ecrit dans le dossier (panneau « Images album »)
+        if cover_data and not discogs_images:
+            ext = "png" if _cover_mime(cover_data) == "image/png" else "jpg"
+            image_path = os.path.join(AUDIO_FOLDER, f"album_image_1.{ext}")
+            try:
+                with open(image_path, "xb") as fh:  # n'ecrase jamais un fichier
+                    fh.write(cover_data)
+            except FileExistsError:
+                logging.info(f"--- main() - Image existante conservee : {image_path}")
+            except OSError as e:
+                logging.warning(f"--- main() - Image non enregistree : {e}")
 
     # V2.0.1  Fix bug heading found with release id 3157223 Agnes Obel
     audio_file_sort_by_trackname = tri_list_fichiers(AUDIO_FOLDER)
@@ -2086,7 +2184,11 @@ def main():
     AUDIO_FOLDER_SAVE = os.path.join(
         Path(AUDIO_FOLDER).parent, f"{ALBUM_ARTIST_DIR} -- {ALBUM_TITLE}"
     )
-    copier_repertoire(AUDIO_FOLDER, AUDIO_FOLDER_SAVE)
+    # V2.9.6  Le dossier audio porte deja le nom final : rien a copier
+    if os.path.isdir(AUDIO_FOLDER_SAVE) and os.path.samefile(AUDIO_FOLDER, AUDIO_FOLDER_SAVE):
+        logging.info("--- main() ---- Le dossier audio porte deja le nom final : pas de copie")
+    else:
+        copier_repertoire(AUDIO_FOLDER, AUDIO_FOLDER_SAVE)
     logging.info(f"--- main() ---- Sauvegarde finale dans  {AUDIO_FOLDER_SAVE}")
 
     #  7 Analyse de la qualité audio
