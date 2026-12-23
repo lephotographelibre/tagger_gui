@@ -8,16 +8,21 @@ Tagger GUI is a small desktop application that **automatically tags your MP3 alb
 
 You give it the **barcode** printed on the back of a CD and the **folder** that contains the ripped MP3 files. It finds the album on Discogs, then writes the correct artist, album, track titles, genre, year, composer and cover art into every file. It also detects the **type of album** (normal, multi-artist or compilation), shows you the resulting tags and the audio quality of each track in a table, and lets you **listen to the tracks**, **inspect their details**, and **browse the album images**.
 
+If you do not have the barcode at hand, the application can **search for it on Discogs** from the artist and album title. It can also produce an **audio quality report** (exportable to PDF) and **replace the cover art** of all the tracks with one of the album images.
+
 [![tagger_GUI](img/V2.8.2_Tagger_gui_full.jpg)](img/V2.8.2_Tagger_gui_full.jpg)
 
  
-The project has three parts:
+The project has these parts:
 
 | File | Role |
 |------|------|
 | `src/tagger.py` | The engine. A command-line script that talks to Discogs and writes the ID3 tags. It can be used on its own. |
-| `src/gui/tagger_gui.py` | The Qt6 graphical interface. It collects the parameters, runs `tagger.py` in the background, and displays the log, the tag table, the album images, the track details and the music player. |
+| `src/gui/tagger_gui.py` | The Qt6 graphical interface. It collects the parameters, runs `tagger.py` in the background, displays the log, the tag table, the album images, the track details and the music player, and changes the cover art. |
 | `src/gui/analyse_qualite.py` | The audio quality checker used by the **Q button** and by the track details window. It detects "fake" high-bitrate MP3 files. It can also be used on its own. |
+| `src/gui/rapport_qualite.py` | The **quality report window** and its PDF export. |
+| `src/gui/barcode_search.py` | The Discogs **barcode search** (no interface). |
+| `src/gui/barcode_windows.py` | The **barcode search window** opened by the magnifier button. |
 
 ---
 
@@ -29,23 +34,26 @@ The project has three parts:
 4. [Installation and Python setup](#installation-and-python-setup)
 5. [Getting a Discogs token](#getting-a-discogs-token)
 6. [Usage](#usage)
-7. [Album type detection](#album-type-detection)
-8. [The graphical interface in detail](#the-graphical-interface-in-detail)
+7. [Barcode search (magnifier button)](#barcode-search-magnifier-button)
+8. [Album type detection](#album-type-detection)
+9. [The graphical interface in detail](#the-graphical-interface-in-detail)
    - [Track table](#track-table)
    - [Context menus](#context-menus)
    - [Track details window](#track-details-window)
    - [Music player](#music-player)
    - [Album images and image viewer](#album-images-and-image-viewer)
+   - [Changing the cover art](#changing-the-cover-art)
    - [Log panel and large Log window](#log-panel-and-large-log-window)
    - [Keyboard and mouse shortcuts](#keyboard-and-mouse-shortcuts)
-9. [Audio quality check (Q button)](#audio-quality-check-q-button)
-10. [Parameters reference](#parameters-reference)
-11. [What gets written to your files](#what-gets-written-to-your-files)
-12. [Discogs API documentation](#discogs-api-documentation)
-13. [Project layout](#project-layout)
-14. [Security notes](#security-notes)
-15. [Known limitations](#known-limitations)
-16. [Troubleshooting](#troubleshooting)
+10. [Audio quality check (Q button)](#audio-quality-check-q-button)
+    - [Quality report window and PDF export](#quality-report-window-and-pdf-export)
+11. [Parameters reference](#parameters-reference)
+12. [What gets written to your files](#what-gets-written-to-your-files)
+13. [Discogs API documentation](#discogs-api-documentation)
+14. [Project layout](#project-layout)
+15. [Security notes](#security-notes)
+16. [Known limitations](#known-limitations)
+17. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -64,6 +72,9 @@ The project has three parts:
 
 **Graphical interface**
 
+- **Barcode search** on Discogs from the artist and album title, with the number of tracks of each edition.
+- **Cover art change**: apply any album image to all the MP3 files with a right-click.
+- Offers to delete an existing `MP3_SAVE` folder before tagging.
 - Colour-coded **track table** with resizable columns and a dedicated **Album artist** column with consistency alerts.
 - **Album type** label with colour code, detected automatically when you choose a folder.
 - **Track details window**: technical information, all ID3 tags, embedded cover and estimated cut-off of a track.
@@ -77,6 +88,7 @@ The project has three parts:
 
 - Colour-coded quality column based on the declared bitrate.
 - **Q button:** checks whether your MP3 files are really as good as their bitrate claims, by analysing three segments of each track, looking for the sharp high-frequency cut-off typical of low-quality sources re-encoded at a high bitrate, measuring the high-frequency energy ratio, and computing a **global quality score from 0 to 100**. A spectrogram image is created only for doubtful tracks.
+- **Quality report** in its own window, with album information, results, column explanations, spectrograms and a summary, **exportable to PDF**.
 
 **Security**
 
@@ -86,7 +98,7 @@ The project has three parts:
 
 ## How it works
 
-[![BaPipelinener](img/Pipeline_tagger_MP3.jpg)](img/Pipeline_tagger_MP3.jpg.png)
+[![Pipeline](img/Pipeline_tagger_MP3.jpg)](img/Pipeline_tagger_MP3.jpg)
 
 In order, the script does the following:
 
@@ -205,11 +217,11 @@ The token is looked up in this order, and the first one found is used:
 
 | Order | Source | Applies to |
 |-------|--------|-----------|
-| 1 | The **Discogs Token** field in the GUI (shown as `*****`; pre-filled if the environment variable is set) | GUI |
-| 2 | The environment variable **`TOKEN_DISCOGS`** | GUI and `tagger.py` |
+| 1 | The **DISCOGS Token** field in the GUI (shown as `*****`; pre-filled if an environment variable is set) | GUI |
+| 2 | The environment variable **`TOKEN_DISCOGS`** or **`DISCOGS_TOKEN`** | GUI and `tagger.py` |
 | 3 | A **dialog box** asking you to type it (hidden input) | GUI and `tagger.py` |
 
-`tagger.py` also accepts the variable `DISCOGS_TOKEN`. The GUI uses it internally to pass the token to `tagger.py`.
+The GUI accepts both variable names (`DISCOGS_TOKEN` is read first if both are set) and uses `DISCOGS_TOKEN` to pass the token to `tagger.py`. In the GUI, the dialog box appears when you click **▶ Exécuter Tagger** or the magnifier button and no token is available. The token you type is kept in the field until you close the application.
 
 If you cancel the dialog or leave the token empty, nothing runs and an error is shown.
 
@@ -246,15 +258,16 @@ python src/gui/tagger_gui.py
 
 **Using the window:**
 
-1. Enter the **barcode** (required) and choose the **audio folder** (type the path and press Enter, or use the **…** button). The track table, the album images and the **album type** refresh automatically.
-2. Optionally set the genre, release ID, performer, album artist, **album title**, or tick *Add the composer to the title*. Empty fields are ignored and the Discogs values are used.
-3. Click **▶ Exécuter Tagger**.
+1. Choose the **audio folder** (required): type the path and press Enter, or use the **…** button. The track table, the album images and the **album type** refresh automatically, and the Log is cleared.
+2. Enter the **barcode** (required), or click the **magnifier button** to [search for it on Discogs](#barcode-search-magnifier-button). Optionally set the genre, release ID, performer, album artist, **album title**, or tick *Ajouter le compositeur au titre* (add the composer to the title). Empty fields are ignored and the Discogs values are used.
+3. Click **▶ Exécuter Tagger**. If a `MP3_SAVE` folder already exists, a dialog asks whether to delete it first (see the note below).
 4. Follow the colour-coded log at the bottom. Errors are red, warnings orange.
 5. When it finishes, the **track table** on the right and the **album images** on the left refresh automatically.
 6. Check the result: the **Qualité** column is colour-coded from red (low) to green (excellent), and the **Artiste album** column warns you if the album artist is empty or different between tracks. **↻ Rafraîchir** clears the Log and reloads the table and the images at any time.
 7. **Right-click** a track to see its details or to play it. **Double-click** a track to open its details. Click an image thumbnail to open it full size.
 [![details](img/V2.8.2_Tagger_gui_détail.jpg)](img/V2.8.2_Tagger_gui_détail.jpg)
-8. Click the green **Q** button, next to the folder field, to check the real quality of the MP3 files (see [Audio quality check](#audio-quality-check-q-button)).[![qualité](img/V2.8.2_Tagger_gui_Qualité.jpg)](img/V2.8.2_Tagger_gui_Qualité.jpg)
+8. Click the green **Q** button, next to the folder field, to check the real quality of the MP3 files and get a [quality report](#audio-quality-check-q-button).[![qualité](img/V2.8.2_Tagger_gui_Qualité.jpg)](img/V2.8.2_Tagger_gui_Qualité.jpg)
+9. To use another picture as cover art, **right-click an image thumbnail** (see [Changing the cover art](#changing-the-cover-art)).
 
 ### Option B – Command line
 
@@ -287,7 +300,43 @@ python src/tagger.py --detect-type -f "/home/me/Audio/MP3"
 
 Use `python src/tagger.py --help` for the built-in help.
 
-> **Important:** each run needs a **clean folder**. If `MP3_SAVE` (or the final `Album artist -- Album` folder) already exists next to your audio folder, the script stops with an error instead of overwriting it. Rename or delete these folders before the next run.
+> **Important:** each run needs a **clean folder**. The command line stops with an error if `MP3_SAVE` (or the final `Album artist -- Album` folder) already exists next to your audio folder.
+>
+> In the **GUI**, when `MP3_SAVE` already exists, a dialog asks whether to delete it. **Oui** deletes it and tagging starts; **Non** (the default) cancels the run so that you can handle it yourself. Deleting is permanent: `MP3_SAVE` holds the original files of the previous run. An existing `Album artist -- Album` folder must still be renamed or deleted by hand.
+
+---
+
+## Barcode search (magnifier button)
+
+The green **magnifier** button, next to the *Code-Barre* field, opens the **Recherche Code-Barre** window. Use it when you do not have the CD barcode at hand.
+
+[![barcode_search](img/V3.0.0_Barcode_search.jpg)](img/V3.0.0_Barcode_search.jpg)
+
+**Search**
+
+1. **Artiste de l'Album** and **Titre de l'album** are pre-filled when the audio folder is named `Artist -- Title` (`VA` becomes `Various`). Otherwise, type them. Both are required.
+2. Click **Recherche ...** or press Enter. Only **CD** releases are searched.
+
+**Results**
+
+| Column | Content |
+|--------|---------|
+| **Code-barre** | EAN-13 or UPC-A code. Entries with a wrong check digit, and other markings stored by Discogs in the same field, are discarded. |
+| **Release ID** | Discogs release number. |
+| **Année** | Release year. |
+| **Pays / Région** | Country or region of the edition. |
+| **Nb Pistes** | Number of tracks of the release (all discs). |
+
+- A row is **green** when the release has as many tracks as there are MP3 files in the audio folder (sub-folders included).
+- Hover over a cell to see the release title and catalogue number. Click a column header to sort.
+- **Double-click a row** to copy the barcode into *Code-Barre* and the release number into *DISCOGS Release ID*, then close the window. The tagger will then use exactly this edition.
+
+**Good to know**
+
+- Track counts are read one release at a time, in the background. After the first 30, the application waits about 1 second between requests to stay within the Discogs rate limit. If the limit is reached, it pauses for one minute, then resumes. `?` means the number is unavailable.
+- At most **500 editions** (5 pages of 100) are read. If there are more, the window says the list is incomplete: make the search more precise.
+- Errors (refused token, no network, rate limit) are shown in the status bar of the window and in the Log.
+- The *Code-Barre* and *DISCOGS Release ID* fields are **not** cleared when you choose another folder. Check them before tagging the next album.
 
 ---
 
@@ -369,7 +418,7 @@ Columns: **Fichier**, **N°**, **Titre**, **Artiste**, **Artiste album**, **Albu
   | Under 120 kbps | Faible | red |
 
 - The track being played shows a **▶ icon** and a **bold** file name.
-- The table is sorted by track number.
+- The table is sorted by track number. It also lists the MP3 files of sub-folders.
 
 ### Context menus
 
@@ -406,7 +455,7 @@ You can close the window while the analysis is running; it finishes quietly in t
 A player bar sits at the bottom of the window. It is hidden until you play a track (right-click → **▶ Jouer**).
 
 
-[![player](img/V2.8.2_Tagger_gui_Player.jpg)](img/V2.8.2_Tagger_gui_Player.jpg)
+[![player](img/V3.0.0_MP3_Player.jpg)](img/V3.0.0_MP3_Player.jpg)
 
 | Control | Action |
 |---------|--------|
@@ -435,9 +484,11 @@ The **Images album** zone on the left shows every image of the folder (`.jpg`, `
 
 - The grid is chosen automatically to show the images **as large as possible**, without scrolling, as long as each cell stays at least 100 px wide. If there are too many images, square cells and a vertical scroll bar are used instead.
 - The layout follows the size of the panel when you resize the window or move the splitter.
-- A thumbnail gets a blue frame when you point at it. Click it to open the viewer.
+- A thumbnail gets a blue frame when you point at it. Click it to open the viewer, or right-click it to [use it as cover art](#changing-the-cover-art).
 
 **Viewer (carousel)**
+
+[![carrousel](img/V3.0.0_carrousel_pochettes.jpg)](img/V3.0.0_carrousel_pochettes.jpg)
 
 - Opens in its own window, at **80 % of the screen height** (and at most 95 % of the screen width), centred on the screen of the main window.
 - The window is **resizable** (corners, edges, maximise button). The image always keeps its proportions.
@@ -447,13 +498,28 @@ The **Images album** zone on the left shows every image of the folder (`.jpg`, `
 - Press **Esc** or click the window's close button to close it.
 - Viewers are closed when the images are refreshed (after a tagger run or a refresh), because the files may have changed.
 
+### Changing the cover art
+
+**Right-click a thumbnail** → **Choisir cette image comme pochette** (use this image as cover art). The chosen thumbnail gets a thick blue frame while the menu is open.
+
+A confirmation shows the number of tracks concerned. If the tagged `Album artist -- Album` copy is found next to the audio folder, the box **Appliquer aussi au dossier** (also apply to that folder) is offered, ticked by default.
+
+What happens:
+
+- **All pictures** embedded in each MP3 are removed, and the chosen image is added as **front cover** (ID3v2.4). MP3 files in sub-folders are included.
+- A JPEG or PNG of at most 1024 px on its longest side is used as it is. A larger image is reduced to 1024 px and saved as JPEG (the Log tells you); other formats are converted to JPEG. The image file in the folder is not modified.
+- Playback is stopped, and the Log reports how many tracks were updated in each folder.
+- It is not possible while the tagger or the quality check is running.
+
+> **No backup is made and there is no undo:** the previous cover art is permanently replaced. `MP3_SAVE` is not modified.
+
 ### Log panel and large Log window
 
 The Log shows what `tagger.py` prints, plus messages from the GUI, with colours: errors in red, warnings in orange, debug messages in grey, the launched command in blue.
 
 - Right-click for the [Log menu](#context-menus).
 - **Agrandir** opens a **large Log window** (1100 × 700, resizable, with maximise button). It starts with a copy of the Log and then stays **synchronised** with the panel: new lines appear in both, and clearing one clears the other. It has its own right-click menu (where **Agrandir** is greyed out because it is already open) and a **Fermer** button. Only one such window can be open; asking again brings it to the front.
-- The Log is cleared at the start of each tagger run and when you click **↻ Rafraîchir**. The quality results are kept after a tagger run, since the table refresh at the end does not clear the Log.
+- The Log is cleared at the start of each tagger run, when you choose another folder and when you click **↻ Rafraîchir**. The table refresh at the end of a tagger run does not clear it. While a quality check is running, **↻ Rafraîchir** is ignored.
 - While the quality check runs, line wrapping is turned off so the results table stays aligned.
 
 [![log](img/V2.8.2_Tagger_gui_Log.jpg)](img/V2.8.2_Tagger_gui_Log.jpg)
@@ -465,6 +531,9 @@ The Log shows what `tagger.py` prints, plus messages from the GUI, with colours:
 | Play / pause | **Space** (when the player is visible and no text field has the focus) |
 | Open track details | **Double-click** a track, or right-click → **Affiche détails** |
 | Play a track | Right-click → **▶ Jouer** |
+| Use an image as cover art | **Right-click** a thumbnail |
+| Pick a barcode search result | **Double-click** the row |
+| Start a barcode search | **Enter** in the search window |
 | Jump in the track | **Click** on the position slider |
 | Next / previous image | **`>`** / **`<`** buttons in the image viewer |
 | Close the viewer or the large Log window | **Esc** |
@@ -475,7 +544,7 @@ The Log shows what `tagger.py` prints, plus messages from the GUI, with colours:
 
 ## Audio quality check (Q button)
 
-The green **Q** button, next to the *Dossier audio* field, checks the MP3 files of that folder. The results are printed in the **Log** area, after the message "Lancement vérification de la qualité…". Nothing is written to your tags, and **no CSV report is created**.
+The green **Q** button, next to the *Dossier audio* field, checks the MP3 files of that folder. While the analysis runs, a waiting window with an animated bar is displayed. The results are then shown in the [quality report window](#quality-report-window-and-pdf-export) and also printed in the **Log** area. Nothing is written to your tags, and **no CSV report is created**.
 
 It does not change your files. You can use it before or after tagging.
 
@@ -494,13 +563,13 @@ A low-quality MP3 has a typical sign: the sound **stops abruptly at a given pitc
 2. Reads the technical information of each file: bitrate, bitrate mode (CBR/VBR), sample rate, channels, duration.
 3. Loads the **first 90 seconds** of each file once (mono, 44.1 kHz) and analyses **three segments of 20 seconds**: one at the beginning, one in the middle and one at the end of that 90-second excerpt. A track of 25 seconds or less is analysed as a single segment, and a track shorter than 8 seconds is reported as too short.
 4. In each segment, looks for the **largest sudden drop in sound level** between 4,000 Hz and 21,500 Hz. If the drop is at least **15 dB**, it is a clear cut-off. The **lowest** cut-off found among the segments is kept (the most pessimistic one). Its frequency (`cutoff_hz`) is turned into an estimated quality.
-5. Computes the **high-frequency ratio** (`hf_ratio`): the energy between 16 and 20 kHz divided by the energy between 2 and 8 kHz, as the median of the segments. A very low value means the top of the spectrum is almost empty.
+5. Computes the **high-frequency ratio** (`hf_ratio`): the average level between 16 and 20 kHz divided by the average level between 2 and 8 kHz, as the median of the segments. A very low value means the top of the spectrum is almost empty.
 6. Compares these measures with the declared bitrate and raises an alert if they do not match.
 7. Computes a **global quality score from 0 to 100** with a label.
 8. Creates a **spectrogram** (a picture of the sound by pitch over time) **only for doubtful tracks**.
-9. Prints a table of results and a few statistics.
+9. Prints a table of results and a few statistics in the Log, and opens the report window.
 
-The files are analysed in parallel (4 at a time), in the background, so the window stays usable. The Q button is greyed out while the analysis runs. The Log colours help you read it: red for errors (`❌`), orange for warnings (`⚠️`), green for success (`✅`).
+The files are analysed in parallel (4 at a time), in the background. The waiting window cannot be closed before the end of the analysis, and the Q button is greyed out meanwhile. The Log colours help you read it: red for errors (`❌`), orange for warnings (`⚠️`), green for success (`✅`).
 
 ### Example of result
 
@@ -514,11 +583,16 @@ Analyse: 100%|██████████████████████
 
 ✅ Aucune piste douteuse détectée → pas de spectrogramme généré.
 
+========================================================================================================================
+RÉSULTATS DE L'ANALYSE
+========================================================================================================================
 fichier                                  bitrate_kbps  bitrate_mode     cutoff_hz  hf_ratio  quality_score  quality_label  estimated_quality      alerte
 01 - Prelude - Suite I en Re Majeur.mp3  320           BitrateMode.CBR  20144      0.1520    100            Excellent      Excellent (~320 kbps)
 ...
 
+------------------------------------------------------------
 STATISTIQUES
+------------------------------------------------------------
 Bitrate moyen déclaré        : 320 kbps
 Cutoff moyen (si détecté)    : 20140 Hz
 Ratio HF moyen               : 0.1480
@@ -526,6 +600,22 @@ Score qualité moyen          : 98/100
 Sans coupure franche         : 0
 Pistes douteuses             : 0
 ```
+
+### Quality report window and PDF export
+
+When the analysis ends, the **Analyse Qualité** window opens. You can keep it open while using the main window; a new analysis replaces it.
+
+The report contains, in this order:
+
+| Part | Content |
+|------|---------|
+| **Header** | Cover art (embedded in the files, otherwise `cover`, `folder`, `front` or `album_image_1` from the folder), album title, album artist, year, folder, date, number of files and drop threshold. |
+| **Résultats** | One line per file: *Fichier, Débit, Mode, Coupure, Ratio HF, Score, Appréciation, Estimation, Alerte*. The score is colour-coded, doubtful tracks have an orange background and files that could not be analysed a red one. |
+| **Signification des colonnes** | A short explanation of each column. |
+| **Spectrogrammes** | One per doubtful track, with the reason why it was flagged and how to read the picture. |
+| **Synthèse** | A verdict, the statistics and the list of tracks to check. |
+
+Click **Sauvegarder en PDF…** to export it as an **A4 landscape** PDF. The file is proposed in the audio folder under the name `Analyse_Qualite_<folder name>.pdf`. The PDF has the same content as the window and needs no extra library. **Fermer** closes the window.
 
 ### How to read the results
 
@@ -616,7 +706,7 @@ The checker is a normal Python module and can be tested alone:
 python src/gui/analyse_qualite.py "/home/me/Audio/MP3/"
 ```
 
-Its main function is `analyser_dossier(dossier, log=print, seuil_chute=15, jobs=4)`. It sends every line of output to the `log` function and returns `0` if all went well, `1` if there was an error. The function `analyze_one(path)` analyses a single file and is also used by the [track details window](#track-details-window).
+Its main function is `analyser_dossier(dossier, log=print, seuil_chute=15, jobs=4, on_report=None)`. It sends every line of output to the `log` function and returns `0` if all went well, `1` if there was an error. If `on_report` is given, it receives the structured data used to build the report window. The function `analyze_one(path)` analyses a single file and is also used by the [track details window](#track-details-window). On the command line there is no report window or PDF.
 
 ### Adjusting the sensitivity
 
@@ -639,7 +729,8 @@ The settings are constants at the top of `src/gui/analyse_qualite.py`:
 | GUI field | Command line | Description |
 |-----------|--------------|-------------|
 | Code-Barre * | `BARCODE` (positional) | The album barcode (EAN/UPC). Required, except with `--detect-type`. |
-| Dossier audio | `-f`, `--audio_folder` | Folder containing the MP3 files. The default is a personal path, so always set it yourself. |
+| **Magnifier** button | *(none, GUI only)* | Opens the [barcode search](#barcode-search-magnifier-button). |
+| Dossier audio * | `-f`, `--audio_folder` | Folder containing the MP3 files. The default is a personal path, so always set it yourself. |
 | Niveau de log | `--loglevel` | `DEBUG`, `INFO` (default), `WARNING` or `ERROR`. |
 | Ajouter le compositeur au titre | `-c`, `--compositeur` | Appends the composer to the track title, e.g. `Title (Composer)`, when Discogs has one. |
 | Genre | `-g`, `--genre` | Forces the genre for the whole album. In the GUI it is an editable list; a genre that is not in the list must be confirmed before it is added, and an empty field means "use the Discogs genre". |
@@ -650,8 +741,9 @@ The settings are constants at the top of `src/gui/analyse_qualite.py`:
 | *(none)* | `--detect-type` | Detects the album type of the `-f` folder, prints it and exits. No Discogs call, no change to the files. |
 | Type d'album | *(automatic)* | Shows the detected type (`NORMAL`, `MULTI`, `COMPILATION`). Read-only. |
 | DISCOGS Token | *(environment)* | See [Getting a Discogs token](#getting-a-discogs-token). |
-| **Q** button | *(none, GUI only)* | Runs the [audio quality check](#audio-quality-check-q-button) on the *Dossier audio* folder. Also available alone: `python src/gui/analyse_qualite.py FOLDER`. |
+| **Q** button | *(none, GUI only)* | Runs the [audio quality check](#audio-quality-check-q-button) on the *Dossier audio* folder and opens the report. The check alone is also available: `python src/gui/analyse_qualite.py FOLDER`. |
 | **↻ Rafraîchir** | *(none, GUI only)* | Clears the Log and reloads the table, the album type and the images. |
+| Right-click on a thumbnail | *(none, GUI only)* | [Changes the cover art](#changing-the-cover-art). |
 
 ---
 
@@ -674,22 +766,23 @@ Tags are written as **ID3v2.4** (UTF-8). The old tags are erased first, but the 
 | `barcode` | The barcode you entered |
 | `website` | Discogs page of the release (URL frames only accept Latin-1, so characters such as `Œ` are replaced) |
 | `tracknumber`, `discnumber` | Kept from the original file |
-| Cover picture | First image of the release (front cover) |
+| Cover picture | First image of the release (front cover). The GUI can [replace it](#changing-the-cover-art) afterwards |
 
 ### Extra files and folders
 
 | Item | When | Purpose |
 |------|------|---------|
-| `MP3_SAVE/` | Before any change | Backup of the original files |
+| `MP3_SAVE/` | Before any change by the tagger | Backup of the original files |
 | `album_image_N.jpg` | After tagging | All images of the release, saved inside the audio folder |
 | `spectrograms_suspects/` | Q button, only if a track is doubtful | One spectrogram picture per doubtful MP3, inside the audio folder |
+| `Analyse_Qualite_<folder>.pdf` | Only when you save the quality report | PDF report, proposed inside the audio folder |
 | `Album artist -- Album/` | At the end | Copy of the tagged album with a clean name (`/` in names is replaced by `-`). The album artist is the `albumartist` tag value (`VA` for a compilation) and the album part is the `--album` value if given, otherwise the Discogs title |
 
 ---
 
 ## Discogs API documentation
 
-The project uses the public **[Discogs REST API](https://www.discogs.com/developers/)**. All requests are `GET` requests to `https://api.discogs.com` and return JSON.
+The project uses the public **[Discogs REST API](https://www.discogs.com/developers/)**. All requests are `GET` requests to `https://api.discogs.com` and return JSON. The authentication and header details below describe `tagger.py`; the barcode search sends the token in the `Authorization` header only.
 
 ### Authentication and headers
 
@@ -708,6 +801,13 @@ Discogs requires a descriptive **`User-Agent`** header, so the script always sen
 | 2 | `GET /masters/{master_id}` | Resolve a *master* release into its main release | `select_release()` |
 | 3 | `GET /releases/{release_id}` | Get the full details of one release | `get_release_data()` |
 | 4 | Image URLs returned by `/releases/{id}` | Download the cover and every album image | `download_cover_art()`, `download_image()` |
+
+The GUI barcode search (`barcode_search.py`) also uses:
+
+| Endpoint | Used for |
+|----------|----------|
+| `GET /database/search?type=release&artist=…&release_title=…&format=CD&per_page=100` | List the CD editions of an album and their barcodes |
+| `GET /releases/{release_id}` | Count the tracks of each edition |
 
 #### 1. Search by barcode
 
@@ -784,7 +884,7 @@ curl -H "Authorization: Discogs token=YOUR_TOKEN" \
 
 ### Rate limits and errors
 
-- Discogs limits the number of requests per minute (about 60 for authenticated requests). A normal album uses only a handful of calls plus one call per image, so the limit is rarely a problem. If you tag many albums in a row, leave a short pause between them.
+- Discogs limits the number of requests per minute (about 60 for authenticated requests). Tagging a normal album uses only a handful of calls plus one call per image. A [barcode search](#barcode-search-magnifier-button) uses one call per result page plus one per release, and manages this limit itself. If you tag many albums in a row, leave a short pause between them.
 - If the **search** call does not return HTTP 200 (for example `401` for an invalid token), the script logs the status code and stops.
 - If a **release** call fails, the error is printed and the script stops with a message that no data was found.
 - If an **image** download fails, it is logged and the script continues without that image.
@@ -807,18 +907,22 @@ tagger_gui/
 ├── run_tagger_gui.sh        # Launcher (pyenv + venv + dependencies)
 ├── requirements.txt         # Python dependencies
 ├── README.md
+├── README.fr.md
 ├── img/
 │   └── icone2.png           # Application icon
 └── src/
     ├── tagger.py            # Command-line tagging engine
     └── gui/
         ├── tagger_gui.py        # Qt6 graphical interface
-        └── analyse_qualite.py   # MP3 quality checker (Q button, track details)
+        ├── analyse_qualite.py   # MP3 quality checker (Q button, track details)
+        ├── rapport_qualite.py   # Quality report window and PDF export
+        ├── barcode_search.py    # Discogs barcode search
+        └── barcode_windows.py   # Barcode search window
 ```
 
 The GUI starts `tagger.py` as a separate process and passes the token through an environment variable, so the token never appears in the command line or in the log. It also calls `tagger.py --detect-type` to find the album type of a folder, so the detection logic lives in one place only.
 
-`analyse_qualite.py` must stay in the same folder as `tagger_gui.py`: the GUI imports it from there when you click **Q** or open the details of a track.
+`analyse_qualite.py`, `rapport_qualite.py`, `barcode_search.py` and `barcode_windows.py` must stay in the same folder as `tagger_gui.py`: the GUI imports them from there when you use the corresponding feature.
 
 The music player remembers the volume with Qt's `QSettings` (organisation `tagger`, application `tagger_gui`), stored in your user profile.
 
@@ -845,16 +949,17 @@ The music player remembers the volume with Qt's `QSettings` (organisation `tagge
 
 - Only **MP3** files are tagged (the script lists `.flac` and `.m4a` as audio extensions, but tagging and sorting work on MP3 only). The table and the player also list only `.mp3` files.
 - Files are matched to Discogs tracks by **track number**, so a wrongly numbered file will receive the wrong title. The script warns you when the number of files and the number of Discogs tracks differ.
-- The barcode search reads **only the first page** of results.
+- When tagging from a barcode, `tagger.py` reads **only the first page** of search results. The GUI barcode search covers **CD** releases only, up to 500 editions, and only those for which Discogs has a valid barcode.
+- Changing the cover art has **no backup and no undo**.
 - One folder must contain **one album**.
 - The album type is **detected, not chosen**: there is no option to force it. If the detection is wrong, you can steer the result with `-A` (album artist) and `-i`, or fix the artist and compilation tags of the original files first.
 - On `MULTI` and `COMPILATION` albums, a file with no artist tag gets the Discogs artist of that track, or the main release artist when Discogs gives none.
 - The default audio folder in the command line and in the GUI is a personal path. Set your own each time, or edit it in the code.
 - The log messages of `tagger.py` and of the quality check, and the labels of the GUI, are partly in French.
 - The quality check gives an **estimate**. A very quiet or very low-pitched recording (some classical or acoustic music) may show no clear cut-off even if it is a poor file, and a good file can occasionally trigger a false alarm. A spectrogram helps to confirm.
-- It only analyses the **first 90 seconds** of each track (three 20-second segments inside that excerpt) and does **not** scan sub-folders. The "end" segment is therefore the end of that excerpt, not the end of the track.
+- It only analyses the **first 90 seconds** of each track (three 20-second segments inside that excerpt) and does **not** scan sub-folders (whereas the track table, the cover change and the barcode track count include them). The "end" segment is therefore the end of that excerpt, not the end of the track.
 - The *Qualité* colour column of the table is based on the **declared bitrate only**, whereas the Q button also looks at the **sound itself**. The two can disagree, and the Q result is the more reliable one.
-- The track details window shows the cut-off and the estimated quality, but not the global score or the high-frequency ratio (those are in the Q button results).
+- The track details window shows the cut-off and the estimated quality, but not the global score or the high-frequency ratio (those are in the Q button results and report).
 - The music player plays one track at a time: it does not move on to the next track by itself when a track ends.
 
 ---
@@ -864,7 +969,7 @@ The music player remembers the volume with Qt's `QSettings` (organisation `tagge
 | Problem | Likely cause and fix |
 |---------|----------------------|
 | `401` error in the log | The token is wrong or empty. Generate a new one and try again. |
-| "Le dossier de sauvegarde existe déjà" | `MP3_SAVE` or `Album artist -- Album` already exists. Delete or rename it, then run again. |
+| "Le dossier de sauvegarde existe déjà" | `MP3_SAVE` or `Album artist -- Album` already exists. Delete or rename it, then run again. For `MP3_SAVE`, the GUI offers to delete it. |
 | "Pas de release trouvé avec ce barcode" | The barcode is not on Discogs, or is written differently. Find the release on the Discogs website and pass its ID with `-r`. |
 | The number of files does not match the number of Discogs tracks | The release found is not the right edition. Try another release ID with `-r`. |
 | "Impossible de determiner l'artiste" | Discogs has no artist for this release and `-i` is empty. Run again with `-i "Artist name"`, or with another release ID. Nothing was changed. |
@@ -882,6 +987,9 @@ The music player remembers the volume with Qt's `QSettings` (organisation `tagge
 | Q button: `libbz2.so.1.0: cannot open shared object file` | The system provides `libbz2.so.1` but Python looks for `libbz2.so.1.0`. `run_tagger_gui.sh` fixes this automatically. If you start the GUI directly, run: `mkdir -p ~/.local/lib && ln -s /lib64/libbz2.so.1 ~/.local/lib/libbz2.so.1.0 && export LD_LIBRARY_PATH="$HOME/.local/lib:$LD_LIBRARY_PATH"`. |
 | Q button: "Aucun fichier MP3 trouvé" | The *Dossier audio* folder has no `.mp3` directly inside it (sub-folders are not scanned). Check the path. |
 | Q button: "Fichier trop court pour être analysé" | The track is shorter than 8 seconds. It is reported as an error but does not stop the other files. |
+| Magnifier: "Aucun CD avec code-barre trouvé" | Check the spelling of the artist and title, or shorten the title. Releases that are not CDs or have no valid barcode are not listed. |
+| Magnifier: "Token Discogs refusé" | The token is wrong or has been revoked. Correct the **DISCOGS Token** field. |
+| "Pochette : attendez la fin du traitement en cours" | Wait for the tagger or the quality check to finish, then try again. |
 | Q button flags a file you think is good | Open its spectrogram in `spectrograms_suspects/`. If the sound really reaches high pitches, raise `DROP_DB_DEFAULT` (see [Adjusting the sensitivity](#adjusting-the-sensitivity)). |
 | Cutoff stays on "Calcul en cours…" in the details window | The spectral analysis is still running (it can take a few seconds), or `librosa` is missing, in which case an error message replaces the text. |
 | No token dialog appears when running `tagger.py` alone | Tkinter is not installed. The token is then requested in the terminal. |

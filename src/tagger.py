@@ -118,6 +118,7 @@ options:
     V2.9.5  Fix Issue #25 Barcode Search from DISCOGS
     V2.9.6  Fix release Discogs sans image : pochette des MP3 sinon pochette de remplacement ;
     V3.0.0  Fix Issue #43 Bug - Error raised if no image available on DISCOGS
+    V3.0.1  MAJ README + Screenshots
 
     """
 
@@ -160,7 +161,7 @@ import re
 
 # --- Variable Globales -----------------------------------------------------------------------
 
-VERSION = "V3.0.0"
+VERSION = "V3.0.1"
 
 DISCOGS_API_URL = "https://api.discogs.com"
 # Le token Discogs n'est plus code en dur : il est fourni par la variable d'environnement
